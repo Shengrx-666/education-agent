@@ -738,6 +738,9 @@ async def apply_grade(submission_id:UUID,request:Request,actor=Depends(require_a
         current=await b.submission_row(db,actor,submission_id,'submission.grade',True);history=await b.grades(db,submission_id);b.matching(request,b.etag(history[0]['revision'] if history else 0))
         g=await b.add_grade(db,actor,current,data['evaluation_id'],data['reason'],data['expected_version'],data['supersedes_id']);return {'grade_revision_id':str(g['id'])}
     refs=await b.write_once(db,actor,request,'grade.apply',data,s['course_id'],change)
+    if b.demo_profile_autorun(s['course_id']):
+        from src.education.recommendation_fixture import after_grade
+        await after_grade(db.bind, actor.org_id, s['course_id'], refs['grade_revision_id'])
     return b.clean(next(g for g in await b.grades(db,submission_id) if str(g['id'])==refs['grade_revision_id']))
 
 
@@ -773,7 +776,11 @@ async def resolve_review(review_request_id:UUID,request:Request,actor=Depends(re
         await b.execute(db,'UPDATE ea.review_request SET status=:status,resolved_revision_id=:grade,resolution=:reason,resolved_by=:actor,resolved_at=now() WHERE id=:id',status='revised' if revised else 'retained',grade=revised,reason=data['reason'],actor=actor.principal_id,id=review_request_id)
         return {'review_request_id':str(review_request_id)}
     refs=await b.write_once(db,actor,request,'review.resolve',data,s['course_id'],change)
-    return await b.review_view(db,refs['review_request_id'])
+    view = await b.review_view(db,refs['review_request_id'])
+    if view.get('resolved_revision_id') and b.demo_profile_autorun(s['course_id']):
+        from src.education.recommendation_fixture import after_grade
+        await after_grade(db.bind, actor.org_id, s['course_id'], view['resolved_revision_id'])
+    return view
 
 
 @router.post('/recipients/{recipient_id}/resubmission-grants')

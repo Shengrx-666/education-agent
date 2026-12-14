@@ -125,7 +125,7 @@ async def register_profile(db, event, budget, input_store, *, allow_demo=False):
 async def _next_job(sessions, budget, input_store, event_type, key_prefix, register, *, allow_demo=False):
     async with sessions() as db:
         queued = await b.one(db, """SELECT id FROM ea.task_run WHERE operation='recommend' AND status='queued'
-            AND idempotency_key LIKE :prefix AND not_before<=now() AND budget_limit<=:budget
+            AND idempotency_key LIKE :prefix AND not_before<=now() AND budget_limit>0 AND budget_limit<=:budget
             AND (input_refs->>'provenance'='real' OR :allow_demo)
             ORDER BY created_at,id LIMIT 1""", prefix=key_prefix+'%', budget=budget, allow_demo=allow_demo)
         if queued:

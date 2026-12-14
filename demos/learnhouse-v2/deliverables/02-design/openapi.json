@@ -10551,6 +10551,9 @@
               "self_report"
             ]
           },
+          "summary": {
+            "type": "object"
+          },
           "summary_text": {
             "type": "string"
           },
@@ -10568,6 +10571,20 @@
           "observed_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problem_title": {
+            "type": "string"
           },
           "content_access": {
             "type": "string",
@@ -10689,6 +10706,17 @@
             "type": "integer",
             "minimum": 0
           },
+          "previous_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "method_kind": {
             "anyOf": [
               {
@@ -10749,6 +10777,27 @@
               "$ref": "#/components/schemas/EvidenceSummary"
             }
           },
+          "concept_summaries": {
+            "type": "object"
+          },
+          "exposed_issues": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "observations": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "statistics": {
+            "type": "object"
+          },
+          "research_status": {
+            "type": "string"
+          },
           "etag": {
             "type": "string",
             "description": "服务端强ETag；客户端原样用于If-Match，不解析为数据库version。"
@@ -10782,6 +10831,134 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "learning_progress": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "knowledge_point_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "comparable",
+                    "not_comparable",
+                    "insufficient"
+                  ]
+                },
+                "rounds": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "title": {
+                        "type": "string"
+                      },
+                      "score": {
+                        "type": "number"
+                      },
+                      "maximum_score": {
+                        "type": "number"
+                      },
+                      "submitted_at": {
+                        "type": "string",
+                        "format": "date-time"
+                      },
+                      "feedback": {
+                        "type": "string"
+                      },
+                      "evidence_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "submission_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      }
+                    },
+                    "required": [
+                      "title",
+                      "score",
+                      "maximum_score",
+                      "submitted_at",
+                      "feedback",
+                      "evidence_id",
+                      "submission_id"
+                    ]
+                  }
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "suggestion": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "knowledge_point_id",
+                "label",
+                "status",
+                "rounds",
+                "summary",
+                "suggestion"
+              ]
+            }
+          },
+          "profiling_mode": {
+            "type": "string",
+            "enum": [
+              "fixture",
+              "model",
+              "statistics"
+            ]
+          },
+          "recommendation_trace": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "profile_version": {
+                "type": "integer"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "fixture",
+                  "model",
+                  "course_rule"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "evidence_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "targets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "profile_version",
+              "mode",
+              "reason",
+              "evidence_ids",
+              "targets"
             ]
           }
         },

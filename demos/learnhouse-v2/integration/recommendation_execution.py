@@ -6,7 +6,7 @@ from research_adapter import AdapterError, JobContext, PaidAuthorization, Princi
 
 
 # 从冻结引用重新构造推荐上下文，只将本次任务授权交给正式 B 适配器。
-def execute_b(task, course_codes, input_store, adapter, max_calls):
+def execute_b(task, course_codes, input_store, adapter, max_calls, *, offline=False):
     refs = task['input_refs']
     catalog = load_frozen_json(input_store, refs['catalog_sha256'])
     profile = load_frozen_json(input_store, refs['profile_sha256'])
@@ -28,10 +28,16 @@ def execute_b(task, course_codes, input_store, adapter, max_calls):
                       frozenset(course_codes), frozenset(['recommend']))
     job_id = str(task['id'])
     job = JobContext(job_id, job_id, task['execution_epoch'], refs['version'])
-    authorization = PaidAuthorization(job_id, actor.actor_id, job_id, 'recommend',
-        adapter.input_fingerprint('recommend', actor, snapshot, job, max_calls), max_calls, task['lease_until'])
-    result = adapter.run('recommend', actor, snapshot, job, mode='execute', max_calls=max_calls,
-                         authorization=authorization)
+    if offline:
+        if (refs['provenance'] != 'demo' or source != 'test_fixture' or not adapter.fixture_transport
+                or not refs.get('demo_grade_authorized') or profile.get('method_kind') != 'research_prototype'):
+            raise AdapterError('FIXTURE_SCOPE_MISMATCH')
+        result = adapter.run('recommend', actor, snapshot, job, mode='fixture', max_calls=max_calls)
+    else:
+        authorization = PaidAuthorization(job_id, actor.actor_id, job_id, 'recommend',
+            adapter.input_fingerprint('recommend', actor, snapshot, job, max_calls), max_calls, task['lease_until'])
+        result = adapter.run('recommend', actor, snapshot, job, mode='execute', max_calls=max_calls,
+                             authorization=authorization)
     if result.status not in {'recommended', 'insufficient_evidence'}:
         raise AdapterError(result.error_code or 'RECOMMENDATION_FAILED')
     return result

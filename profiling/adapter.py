@@ -211,7 +211,8 @@ def get_learning_state_for_s08(profile, student_id, course_id):
         'is_active': profile.get('is_active', True),
         'profile_status': profile.get('status', 'completed'),
         'model_id': profile.get('model_id'),
-        'concept_cards': concept_cards
+        'concept_cards': concept_cards,
+        'exposed_issues': _exposed_issues(profile),
     }
 
 

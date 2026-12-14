@@ -9,11 +9,14 @@ from src.education import business as b
 from src.education import recommendation_import as ri
 from src.education.security import Actor, require_current_actor
 
-CLAIM = """UPDATE ea.task_run SET status='running',attempt_count=attempt_count+1,
+_CLAIM_BASE = """UPDATE ea.task_run SET status='running',attempt_count=attempt_count+1,
     lease_until=now()+interval '15 minutes',updated_at=now()
     WHERE id=:id AND operation='recommend' AND status='queued' AND execution_epoch=0
       AND not_before<=now() AND attempt_count=0 AND attempt_count<max_attempts
-      AND input_refs ? 'context_sha256' AND budget_limit>0 AND budget_limit<=:budget RETURNING *"""
+      AND input_refs ? 'context_sha256' AND budget_limit<=:budget"""
+CLAIM = _CLAIM_BASE + " AND budget_limit>0 RETURNING *"
+_OFFLINE_CLAIM = _CLAIM_BASE + """ AND budget_limit=0 AND input_refs->>'provenance'='demo'
+    AND idempotency_key LIKE 'auto-profile:%' RETURNING *"""
 
 
 # 失败只结束当前仍在运行的代次；不会覆盖已提交的取消或成功状态。
@@ -102,8 +105,11 @@ async def deliver_result(sessions, task, storage):
 
 # 对指定任务领取一次；过期任务走产物恢复分支，不重复申请模型额度。
 async def run_one(sessions, task_id, budget, max_calls, input_store, storage, env_file,
-                  adapter_factory=ResearchAdapter, *, allow_demo_grades=False):
-    if (not budget.is_finite() or not 0 < budget < 100000000
+                  adapter_factory=ResearchAdapter, *, allow_demo_grades=False, offline_targets=None):
+    offline = offline_targets is not None
+    if offline and (not allow_demo_grades or budget != 0 or env_file is not None or max_calls != 1):
+        raise AdapterError('FIXTURE_SCOPE_MISMATCH')
+    if (not budget.is_finite() or (not offline and not 0 < budget < 100000000)
             or budget != budget.quantize(Decimal('0.000001')) or max_calls not in (1, 2)):
         raise AdapterError('INVALID_BUDGET')
     loop = asyncio.get_running_loop()
@@ -119,14 +125,20 @@ async def run_one(sessions, task_id, budget, max_calls, input_store, storage, en
         return asyncio.run_coroutine_threadsafe(refresh(), loop).result()
 
     async with sessions() as db:
-        task = await b.one(db, CLAIM, id=task_id, budget=budget)
+        task = await b.one(db, _OFFLINE_CLAIM if offline else CLAIM, id=task_id, budget=budget)
         claimed = task is not None
         if claimed:
             if task['input_refs'].get('demo_grade_authorized') and not allow_demo_grades:
                 raise AdapterError('DEMO_GRADE_EXECUTION_NOT_AUTHORIZED')
-            if not input_store.is_dir() or not env_file.is_file():
+            if not input_store.is_dir() or (not offline and not env_file.is_file()):
                 raise AdapterError('MODEL_OR_INPUT_STORE_UNCONFIGURED')
-            adapter = adapter_factory(storage, current, env_file=env_file)
+            if offline:
+                if not b.demo_profile_autorun(task['course_id']):
+                    raise AdapterError('FIXTURE_SCOPE_MISMATCH')
+                from src.education.recommendation_fixture import offline_adapter
+                adapter = offline_adapter(storage, current, targets=offline_targets)
+            else:
+                adapter = adapter_factory(storage, current, env_file=env_file)
             await db.commit()
         else:
             task = await b.one(db, """SELECT * FROM ea.task_run WHERE id=:id AND operation='recommend'
@@ -137,7 +149,7 @@ async def run_one(sessions, task_id, budget, max_calls, input_store, storage, en
         if claimed:
             async with sessions() as db:
                 _, codes = await active_inputs(db, task)
-            await asyncio.to_thread(execute_b, task, codes, input_store, adapter, max_calls)
+            await asyncio.to_thread(execute_b, task, codes, input_store, adapter, max_calls, offline=offline)
         return await deliver_result(sessions, task, storage)
     except Exception as exc:
         code = exc.code if isinstance(exc, AdapterError) else 'WORKER_FAILED'

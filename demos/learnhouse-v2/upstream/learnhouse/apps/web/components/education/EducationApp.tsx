@@ -562,7 +562,7 @@ export default function EducationApp() {
           )}
         </div>
         <footer className="edu-footer">
-          知学 · 教育智能体 V2.1　/　课程数据按账号授权展示
+          知学 · 教育智能体 V2.1 / 课程数据按账号授权展示
         </footer>
       </main>
       {toast && (
@@ -790,7 +790,7 @@ function Home({
             <Notice>
               {role === 'teacher'
                 ? 'V2.1 已接入练习生成入口与合成时序预览，具体生成方式按课程配置开放。可在“本版功能”查看接入范围。'
-                : '课程流程和评分记录可以实际操作。暂无有效研究推荐时，学习建议仍来自课程规则。'}
+                : '在课程里查看学习资料和作业。完成练习后，可以到“学习状态与建议”查看下一步安排。'}
             </Notice>
           </>
         )}
@@ -924,8 +924,10 @@ function Course({
                         <div>
                           <h3>{r.title || '课程资源'}</h3>
                           <p>
-                            {label(r.kind)} · 第 {r.version} 版{' '}
-                            {r.forced_review ? '· 需要教师复核' : ''}
+                            {label(r.kind)}
+                            {role === 'teacher' && (
+                              <> · 第 {r.version} 版{r.forced_review && ' · 需要教师复核'}</>
+                            )}
                           </p>
                         </div>
                       </div>
@@ -1497,7 +1499,7 @@ function Resource({
         return (
           <Page
             title={d.title}
-            subtitle={`课程内容 · 第 ${d.version.version} 版`}
+            subtitle={role === 'teacher' ? `课程内容 · 第 ${d.version.version} 版` : '学习资料'}
             actions={
               <Link
                 className={buttonClass('secondary')}
@@ -1515,13 +1517,15 @@ function Resource({
                     : d.version.processing_state
                 }
               />
-              <span>
-                {d.version.generation_mode === 'rule_template'
-                  ? '规则模板'
-                  : d.version.generation_mode === 'research_generator'
-                    ? '研究生成候选'
-                    : '课程资料'}
-              </span>
+              {role === 'teacher' && (
+                <span>
+                  {d.version.generation_mode === 'rule_template'
+                    ? '规则模板'
+                    : d.version.generation_mode === 'research_generator'
+                      ? '研究生成候选'
+                      : '课程资料'}
+                </span>
+              )}
               <span>{label(d.version.provenance)}</span>
             </div>
             <div className="edu-split">
@@ -1708,7 +1712,7 @@ function Resource({
                   notify={notify}
                 />
               )}
-            <Panel padded>
+            {role === 'teacher' && <Panel padded>
               <h3 className="mb-3">版本与处理记录</h3>
               <div className="edu-timeline">
                 {d.checks?.length ? (
@@ -1729,7 +1733,7 @@ function Resource({
                   <p className="edu-muted">当前显示你有权阅读的内容版本。</p>
                 )}
               </div>
-            </Panel>
+            </Panel>}
             {role === 'student' && <Notes courseId={d.course_id} />}
           </Page>
         )
@@ -2554,6 +2558,14 @@ function Submission({
   )
 }
 
+const progressMessages: Record<string, string> = {
+  queued: '已收到请求，请稍候。',
+  running: '正在为你选择练习。',
+  handoff_pending: '练习已选好，正在更新学习建议。',
+  cancelled: '本次推荐已取消。',
+  succeeded: '已更新，请查看下方的学习建议。',
+}
+
 // 展示学生本人当前研究任务，并只开放服务端明确允许的取消或恢复操作。
 function ResearchRunStatus({
   status,
@@ -2569,26 +2581,24 @@ function ResearchRunStatus({
   return (
     <Panel padded className="edu-stack">
       <div className="edu-inline justify-between">
-        <h2>研究推荐进度</h2>
-        <Tag value={status.state} />
+        <h2>练习推荐进度</h2>
+        {status.state === 'handoff_pending' ? (
+          <StatusPill status="neutral">正在更新</StatusPill>
+        ) : (
+          <Tag value={status.state} />
+        )}
       </div>
-      <p>{status.reason}</p>
-      <p className="edu-small edu-muted">
-        画像版本 {status.profile_version}
-        {status.task_id && ` · 任务 ${String(status.task_id).slice(0, 8)}`}
-        {status.recommendation_version_id &&
-          ` · 推荐 ${String(status.recommendation_version_id).slice(0, 8)}`}
-      </p>
+      <p>{progressMessages[status.state] || '本次推荐暂时没有完成，可以先做课程作业。'}</p>
       <div className="edu-inline">
         {status.can_cancel && (
           <Button disabled={!!busy} loading={busy === 'cancel'} onClick={() => onCommand('cancel')}>
-            取消本次研究推荐
+            取消本次推荐
           </Button>
         )}
         {status.can_recover && (
           <Button variant="primary" disabled={!!busy} loading={busy === 'recover'}
             onClick={() => onCommand('recover')}>
-            交回已有结果
+            恢复已有推荐
           </Button>
         )}
         <Button disabled={!!busy} onClick={onRefresh} icon={<ArrowClockwise />}>刷新状态</Button>
@@ -2600,15 +2610,20 @@ function ResearchRunStatus({
   )
 }
 
-// 展示正式 B 推荐，并把历史失效、部分资源失效与当前可用状态明确区分。
+const practiceLabels = new Map([
+  ['graded-item-practice-v1', '按最新评分选出的练习'],
+  ['profile-observation-practice-v1', '根据最近作答匹配的同知识点练习'],
+])
+
+// 展示正式 B 推荐与同知识点练习，区分失效和部分可用状态。
 function ResearchSuggestion({
   decision,
-  profile,
+  teacher,
   knowledgePoints,
   onRefresh,
 }: {
   decision: D
-  profile: D
+  teacher: boolean
   knowledgePoints: D[]
   onRefresh: () => void
 }) {
@@ -2616,11 +2631,8 @@ function ResearchSuggestion({
     return (
       <Notice>
         <div className="edu-stack">
-          <strong>这条推荐已失效</strong>
-          <span>{decision.reason || '画像或推荐依据已经变化，请读取最新建议。'}</span>
-          <span className="edu-small edu-muted">
-            旧推荐版本仍保留用于记录，但不能继续打开练习。
-          </span>
+          <strong>这组练习暂不可用</strong>
+          <span>{teacher && decision.reason ? decision.reason : '请刷新建议，查看现在可以做的练习。'}</span>
           <div>
             <Button onClick={onRefresh}>读取最新建议</Button>
           </div>
@@ -2631,16 +2643,16 @@ function ResearchSuggestion({
   return (
     <div className="edu-stack">
       <p className="edu-small edu-muted">
-        {decision.method_version === 'graded-item-practice-v1'
-          ? '按最新评分选出的练习'
-          : decision.validated_profile_version_id ? '已按最新评分重新核对原推荐' : '个性化推荐'}
-        {' · '}画像版本 {profile.version}
-        {decision.strategy === 'research_B' && <> · {label(decision.provenance)}</>}
+        {practiceLabels.get(decision.method_version) ||
+          (decision.validated_profile_version_id ? '已按最新评分重新核对原推荐' : '个性化推荐')}
+        {decision.strategy === 'research_B' && (teacher || decision.provenance === 'simulated') && (
+          <> · {label(decision.provenance)}</>
+        )}
       </p>
-      <p>{decision.reason}</p>
+      {decision.state !== 'insufficient_evidence' && <p>{decision.reason}</p>}
       {decision.concept_ids?.length > 0 && <p>目标知识点：{decision.concept_ids.map((code: string) =>
-        knowledgePoints.find((point) => point.code === code)?.label || code).join('、')}</p>}
-      {decision.state === 'insufficient_evidence' && <Notice>证据不足，本次未选择练习目标。</Notice>}
+        knowledgePoints.find((point) => point.code === code)?.label || (teacher ? code : '课程知识点')).join('、')}</p>}
+      {decision.state === 'insufficient_evidence' && <Notice>目前还无法判断适合练习哪些内容，请先完成课程作业。</Notice>}
       {decision.state === 'no_content' && <Notice>已选定知识目标，暂时没有可访问的练习。</Notice>}
       {decision.availability?.status === 'partial' && (
         <Notice>
@@ -2653,13 +2665,66 @@ function ResearchSuggestion({
       ).map((item: D) => (
         <div key={item.binding_id} className="edu-list-row">
           <span>{item.title}</span>
-          <Link className={buttonClass('secondary', 'sm')} href={pathFor('student',
-            `/recommended/${decision.course_id}/${decision.student_id}/${decision.id}/${item.binding_id}`)}>
-            打开推荐练习
-          </Link>
+          {teacher ? (
+            <Link className={buttonClass('secondary', 'sm')} href={pathFor('teacher', `/bindings/${item.binding_id}`)}>
+              查看作业
+            </Link>
+          ) : (
+            <Link className={buttonClass('secondary', 'sm')} href={pathFor('student',
+              `/recommended/${decision.course_id}/${decision.student_id}/${decision.id}/${item.binding_id}`)}>
+              打开推荐练习
+            </Link>
+          )}
         </div>
       ))}
     </div>
+  )
+}
+
+function TeacherProgress({
+  points,
+  onEvidence,
+}: {
+  points: D[]
+  onEvidence: (_id: string) => void
+}) {
+  return (
+    <Panel padded>
+      <h2>最近两次作答</h2>
+      <p className="edu-small edu-muted mt-2">
+        按知识点比较相关题目，作业总分仅供参考。同一次作答只显示最新评分。
+      </p>
+      {points.map((point) => (
+        <section className="edu-stack border-b border-lh-border py-lh-stack last:border-0" key={point.knowledge_point_id}>
+          <div className="edu-inline justify-between">
+            <h3>{point.label}</h3>
+            <StatusPill status="neutral">
+              {point.status === 'comparable'
+                ? '可比较'
+                : point.status === 'insufficient' ? '仅一次作答' : '暂不比较'}
+            </StatusPill>
+          </div>
+          <p>{point.summary}</p>
+          <ol className="grid gap-lh-grid md:grid-cols-2">
+            {point.rounds.map((round: D, index: number) => (
+              <li className="min-w-0 break-words" key={round.submission_id}>
+                <h4>
+                  {index === point.rounds.length - 1 ? '本次' : '上次'} · {round.title}
+                </h4>
+                <p className="edu-small edu-muted">
+                  {date(round.submitted_at)} 提交 · 作业总分 {round.score} / {round.maximum_score}
+                </p>
+                {round.feedback && <p className="whitespace-pre-wrap my-2">教师反馈 {round.feedback}</p>}
+                <Button className="mt-2" onClick={() => onEvidence(round.evidence_id)}>
+                  查看原题和作答
+                </Button>
+              </li>
+            ))}
+          </ol>
+          <p><strong>教学建议 </strong>{point.suggestion}</p>
+        </section>
+      ))}
+    </Panel>
   )
 }
 
@@ -2687,6 +2752,36 @@ function LearningState({
     [busy, setBusy] = useState(false),
     [researchBusy, setResearchBusy] = useState(''),
     [saved, setSaved] = useState(false)
+  const teacher = role === 'teacher'
+  const evidencePanel = useId()
+  const visibleEvidence: D[] = teacher
+    ? (state.data?.evidence || []).filter((e: D) => e.content_access === 'allowed')
+    : []
+  const allowed = new Set(visibleEvidence.map((e) => e.id))
+  const observations = new Map<string, D[]>()
+  for (const observation of state.data?.observations || []) {
+    const id = observation.evidence_id
+    if (!allowed.has(id)) continue
+    if (!observations.has(id)) observations.set(id, [])
+    observations.get(id)?.push(observation)
+  }
+  const trace = teacher ? state.data?.recommendation_trace : null
+  const showTrace = trace && trace.profile_version === state.data?.version &&
+    trace.evidence_ids?.length > 0 && trace.evidence_ids.every((id: string) => allowed.has(id))
+  const pointLabel = (code: string) =>
+    course.knowledge_points?.find((point: D) => point.code === code || point.id === code)?.label || code
+  const progress = teacher
+    ? (state.data?.learning_progress || []).filter((point: D) =>
+        point.rounds?.length && point.rounds.every((round: D) => allowed.has(round.evidence_id))
+      )
+    : []
+  const issues = teacher
+    ? (state.data?.exposed_issues || []).filter((issue: D) => allowed.has(issue.evidence_id))
+    : []
+
+  useEffect(() => {
+    if (evidence) document.getElementById(evidencePanel)?.focus()
+  }, [evidence, evidencePanel])
 
   // 任务仍在活动或等待交回时定时刷新，终态到达后自动停止轮询。
   useEffect(() => {
@@ -2731,6 +2826,8 @@ function LearningState({
     }
   }
   async function seeEvidence(id: string) {
+    if (!teacher || !allowed.has(id)) return
+    setEvidence(null)
     setError('')
     try {
       setEvidence(await api('/evidence/' + id + '/content'))
@@ -2766,6 +2863,7 @@ function LearningState({
   }
   // 同时刷新画像与推荐，避免用新画像继续展示旧推荐。
   function refreshLearningData() {
+    setEvidence(null)
     state.reload()
     rec.reload()
     if (role === 'student') research.reload()
@@ -2775,11 +2873,14 @@ function LearningState({
       {(d) => (
         <div className="edu-stack">
           <Notice>
-            当前显示课程记录统计，不代表 AI
-            研究画像。没有证据的知识点保持“证据不足”。
+            {d.profiling_mode === 'fixture'
+              ? '离线演示使用预设示例展示学习画像，结果仅供演示。'
+              : d.profiling_mode === 'model'
+                ? '以下分析来自模型对作答的观察，单次表现不能代表长期掌握情况。'
+                : '这里汇总已生效的作业成绩。暂时无法判断的知识点，后续可通过练习继续观察。'}
           </Notice>
           {error && <Notice error>{error}</Notice>}
-          {role === 'student' && (research.data?.state !== 'not_started' || rec.data?.state !== 'ready') && (
+          {role === 'student' && research.data?.state !== 'not_started' && (
             <AsyncContent state={research}>
               {(status) => <ResearchRunStatus status={status} busy={researchBusy}
                 onCommand={commandResearch} onRefresh={research.reload} />}
@@ -2788,28 +2889,46 @@ function LearningState({
           <Panel padded>
             <div className="edu-inline justify-between mb-4">
               <h2>知识点记录</h2>
-              <span className="edu-small edu-muted">状态版本 {d.version}</span>
+              {teacher && d.version > 0 && (
+                <span className="edu-small edu-muted">
+                  {d.profiling_mode === 'model' || d.profiling_mode === 'fixture' ? '学习画像' : '课程记录'}
+                  第 {d.version} 版{d.trigger_type === 'grade_corrected' && ' · 已按最新评分更新'}
+                </span>
+              )}
             </div>
             {Object.keys(d.states || {}).length ? (
-              Object.entries(d.states).map(([key, value]: [string, any]) => (
-                <div className="edu-list-row" key={key}>
-                  <div>
-                    <h3>
-                      {course.knowledge_points?.find(
-                        (k: D) => k.id === key || k.code === key
-                      )?.label ||
-                        value.label ||
-                        key}
-                    </h3>
-                    <p>
-                      {value.reason ||
-                        value.summary ||
-                        '根据已生效评分形成的课程记录。'}
-                    </p>
+              Object.entries(d.states).map(([key, value]: [string, any]) => {
+                const kpMeta = course.knowledge_points?.find(
+                  (k: D) => k.id === key || k.code === key
+                )
+                const kpSummary =
+                  teacher && ((kpMeta && d.concept_summaries?.[kpMeta.code]) || d.concept_summaries?.[key])
+                return (
+                  <div className="edu-list-row" key={key}>
+                    <div>
+                      <h3>{kpMeta?.label || value.label || (teacher ? key : '课程知识点')}</h3>
+                      {teacher && (
+                        <p>{kpSummary?.evaluation || value.reason || value.summary || '还没有足够的作答记录。'}</p>
+                      )}
+                      {kpSummary?.counts && (
+                        <p className="edu-small edu-muted">
+                          观察记录 表现良好 {kpSummary.counts.Good || 0} · 需要巩固{' '}
+                          {kpSummary.counts.Bad || 0} · 尚难判断{' '}
+                          {kpSummary.counts.Unknown || 0}
+                        </p>
+                      )}
+                    </div>
+                    {teacher ? (
+                      <Tag value={value.state || value.value || 'unknown'} />
+                    ) : (
+                      <StatusPill status="neutral">
+                        {value.state === 'good' ? '已有良好表现' : value.state === 'bad' ? '建议巩固'
+                          : value.state === 'conflict' ? '表现有波动' : '暂无法判断'}
+                      </StatusPill>
+                    )}
                   </div>
-                  <Tag value={value.state || value.value || 'unknown'} />
-                </div>
-              ))
+                )
+              })
             ) : (
               <Blank
                 title="还没有足够的学习记录"
@@ -2817,6 +2936,43 @@ function LearningState({
               />
             )}
           </Panel>
+          {progress.length > 0 && (
+            <TeacherProgress points={progress} onEvidence={seeEvidence} />
+          )}
+          {issues.length > 0 && (
+            <Panel padded>
+              <h2 className="mb-4">需要关注的作答</h2>
+              {issues.map((iss: D, idx: number) => (
+                <div
+                  className="edu-list-row"
+                  key={`${iss.evidence_id || idx}-${iss.concept_code || ''}`}
+                >
+                  <div>
+                    <h3>
+                      {iss.problem_title || 'Java 练习'} ·{' '}
+                      {course.knowledge_points?.find(
+                        (k: D) =>
+                          k.id === iss.knowledge_point_id ||
+                          k.code === iss.concept_code
+                      )?.label ||
+                        iss.concept_code ||
+                        ''}
+                    </h3>
+                    <p>{iss.issue_description}</p>
+                    {iss.effective_grade && (
+                      <p className="edu-small edu-muted">
+                        作业总分 {iss.effective_grade.score} / {iss.effective_grade.max_score}
+                      </p>
+                    )}
+                  </div>
+                  <div className="edu-inline gap-2">
+                    <Tag value={iss.status === 'Bad' ? 'bad' : 'unknown'} />
+                    <Button onClick={() => seeEvidence(iss.evidence_id)}>查看依据</Button>
+                  </div>
+                </div>
+              ))}
+            </Panel>
+          )}
           <Panel padded>
             <div className="edu-inline justify-between mb-4">
               <h2>下一步学习建议</h2>
@@ -2855,8 +3011,7 @@ function LearningState({
                   if (superseded)
                     return (
                       <Notice>
-                        <p>当前画像版本 {d.version} 暂无新的研究推荐。</p>
-                        <p>上一次推荐{decision.profile_version != null && `来自画像版本 ${decision.profile_version}`}，已失效。</p>
+                        <p>学习记录已更新，暂时没有新的推荐。可以先查看课程作业。</p>
                         <Link className={buttonClass('secondary', 'sm')}
                           href={pathFor(role, `/courses/${course.course.id}/assignments`)}>
                           查看课程作业
@@ -2871,15 +3026,16 @@ function LearningState({
                   }
                   if (decision.strategy === 'none')
                     return <Notice>{decision.reason || '暂无学习建议。'}</Notice>
-                  if (decision.strategy === 'research_B' || decision.method_version === 'graded-item-practice-v1')
-                    return <ResearchSuggestion decision={decision} profile={d} knowledgePoints={course.knowledge_points || []}
+                  if (decision.strategy === 'research_B' ||
+                      (decision.strategy === 'course_rule' && practiceLabels.has(decision.method_version)))
+                    return <ResearchSuggestion decision={decision} teacher={teacher} knowledgePoints={course.knowledge_points || []}
                       onRefresh={refreshLearningData} />
                   if (decision.strategy !== 'course_rule')
                     return <Notice>当前页面尚未接入此推荐来源。</Notice>
                   return (
                     <>
                       <p className="edu-small edu-muted mb-3">
-                        来源：课程规则 · 画像版本 {d.version}
+                        按课程安排推荐
                       </p>
                       {decision.items?.length ? decision.items.map((item: D) => (
                         <div key={item.id} className="edu-list-row">
@@ -2903,33 +3059,54 @@ function LearningState({
               </AsyncContent>
             )}
           </Panel>
-          {role === 'teacher' && <Panel padded>
+          {teacher && visibleEvidence.length > 0 && <Panel padded>
             <h2 className="mb-3">依据与来源</h2>
-            {d.evidence?.length ? (
-              d.evidence.map((e: D) => (
-                <div className="edu-list-row" key={e.id}>
-                  <div>
-                    <p className="!text-base">
-                      {e.summary_text ||
-                        e.summary?.text ||
-                        e.summary?.description ||
-                        '来自已生效成绩的课程记录'}
-                    </p>
-                    <p>
-                      {label(e.judgment_source)} · {label(e.provenance)} ·{' '}
-                      {date(e.observed_at)}
-                    </p>
+            {showTrace && (
+              <Notice>
+                <strong>
+                  {trace.mode === 'fixture' ? '离线演示推荐' : trace.mode === 'model' ? '模型推荐' : '按课程规则推荐'}
+                </strong>
+                {trace.targets?.length > 0 && <p>练习目标 {trace.targets.map(pointLabel).join('、')}</p>}
+                <p>{trace.reason}</p>
+              </Notice>
+            )}
+            {visibleEvidence.map((e) => (
+              <div className="edu-list-row" key={e.id}>
+                <div className="min-w-0 break-words">
+                  <div className="edu-inline">
+                    <h3>{e.problem_title || '课程练习'}</h3>
+                    {showTrace && trace.evidence_ids.includes(e.id) && (
+                      <StatusPill status="neutral">本次推荐依据</StatusPill>
+                    )}
                   </div>
-                  {e.content_access === 'allowed' && (
-                    <Button onClick={() => seeEvidence(e.id)}>查看依据</Button>
+                  <p>{e.summary_text || e.summary?.text || e.summary?.description || '已生效的作业成绩'}</p>
+                  <p>
+                    {label(e.judgment_source)} · {label(e.provenance)} · {date(e.observed_at)}
+                  </p>
+                  {observations.has(e.id) && (
+                    <details className="mt-2">
+                      <summary className="cursor-pointer">
+                        {d.profiling_mode === 'fixture' ? '离线演示观察' : '作答观察'}
+                        （{observations.get(e.id)?.length}）
+                      </summary>
+                      {observations.get(e.id)?.map((observation, index) => (
+                        <div key={index} className="mt-2">
+                          <div className="edu-inline">
+                            <strong>{pointLabel(observation.concept_code || observation.knowledge_point_id)}</strong>
+                            <Tag value={observation.status?.toLowerCase() || 'unknown'} />
+                          </div>
+                          <p>{observation.description}</p>
+                        </div>
+                      ))}
+                    </details>
                   )}
                 </div>
-              ))
-            ) : (
-              <p className="edu-muted">暂无可追溯证据。</p>
-            )}
-            {evidence && (
-              <div className="mt-4">
+                <Button onClick={() => seeEvidence(e.id)}>查看依据</Button>
+              </div>
+            ))}
+            {evidence && allowed.has(evidence.evidence_id) && (
+              <div className="mt-4 scroll-mt-20" id={evidencePanel} tabIndex={-1}>
+                <h3 className="mb-3">原题和作答</h3>
                 {evidence.question_content ? (
                   <div className="edu-stack">
                     <Questions
@@ -3003,6 +3180,7 @@ function LearningState({
       )}
     </AsyncContent>
   )
+
 }
 function Learners({ course, role }: { course: D; role: string }) {
   const members = Array.from(

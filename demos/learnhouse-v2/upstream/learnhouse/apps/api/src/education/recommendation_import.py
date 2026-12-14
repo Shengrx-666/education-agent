@@ -349,9 +349,59 @@ async def same_grade_inputs(db, profile, original_id):
     return len(old_inputs) == len(before) and old_inputs == new_inputs
 
 
+async def observed_practice_points(db, profile):
+    """Only the last submitted answer per point can trigger a new practice suggestion."""
+    fields = profile.get('research_fields') or {}
+    issues = {item['evidence_id']: item for item in fields.get('exposed_issues', {}).get('items', [])
+              if item.get('status') == 'Bad'}
+    if not issues:
+        return []
+    records, live = await evidence_scope(db, profile)
+    if any(not ids.issubset(live) for ids in records.values()):
+        return []
+    latest = await b.rows(db, """
+        SELECT DISTINCT ON (k.code) k.code,k.label,e.id AS evidence_id,e.knowledge_point_id
+          FROM ea.evidence_event e JOIN ea.knowledge_point k ON k.id=e.knowledge_point_id
+          JOIN ea.grade_revision g ON g.id=e.grade_revision_id
+          JOIN ea.submission s ON s.id=g.submission_id
+         WHERE e.org_id=:org AND e.course_id=:course AND e.student_id=:student
+           AND e.source_type='effective_grade' AND e.note_permission_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM ea.grade_revision n WHERE n.supersedes_id=g.id)
+         ORDER BY k.code,s.accepted_at DESC,s.id DESC""",
+        org=profile['org_id'], course=profile['course_id'], student=profile['student_id'])
+    result = []
+    for row in latest:
+        key = str(row['evidence_id'])
+        issue = issues.get(key)
+        if (key in live and issue and issue['concept_code'] == row['code']
+                and str(row['knowledge_point_id']) == issue['knowledge_point_id']):
+            result.append(row)
+    return result
+
+
+async def teacher_trace(db, actor, profile, visible_ids):
+    """Trace the current recommendation only, never attach a previous decision to a new grade."""
+    decision = await _decision_row(db, actor, profile['course_id'], profile['student_id'], None)
+    if decision and str(decision['profile_version_id']) == str(profile['id']):
+        snap = decision['payload']
+        ids = sorted({str(e) for group in snap.get('evidence_refs', {}).values() for e in group})
+        if not ids or not set(ids).issubset(visible_ids):
+            return None
+        return dict(profile_version=profile['version'], evidence_ids=ids, targets=snap['concept_ids'],
+                    reason=snap.get('research_reason') or snap['reason'],
+                    mode='fixture' if snap['provenance'] == 'simulated' else 'model')
+    points = await observed_practice_points(db, profile)
+    ids = [str(row['evidence_id']) for row in points]
+    if ids and set(ids).issubset(visible_ids):
+        return dict(profile_version=profile['version'], evidence_ids=ids, mode='course_rule',
+                    targets=[row['label'] for row in points],
+                    reason='最近一次作答出现可复核的问题，优先匹配同知识点、仍可作答的练习。')
+    return None
+
+
 async def graded_item_practice(db, actor, profile, version=None):
     """Select available course exercises from the latest effective per-question marks."""
-    if not profile or profile.get('method_kind') != 'rule_statistics' or profile.get('trigger_type') not in {'grade_corrected', 'grade_effective'}:
+    if not profile or profile.get('method_kind') not in ('rule_statistics', 'research_prototype') or profile.get('trigger_type') not in {'grade_corrected', 'grade_effective'}:
         return None
     course, student = profile['course_id'], profile['student_id']
     current = await b.one(db, """SELECT id FROM ea.recommendation_version
@@ -360,7 +410,11 @@ async def graded_item_practice(db, actor, profile, version=None):
         org=actor.org_id, course=course, student=student, profile=profile['id'])
     if not current or (version is not None and str(version) != str(current['id'])):
         return None
-    points = await b.rows(db, """SELECT DISTINCT k.code,k.label FROM ea.evidence_event e
+    research = profile['method_kind'] == 'research_prototype'
+    if research:
+        points = await observed_practice_points(db, profile)
+    else:
+        points = await b.rows(db, """SELECT DISTINCT k.code,k.label FROM ea.evidence_event e
         JOIN ea.knowledge_point k ON k.id=e.knowledge_point_id
         WHERE e.org_id=:org AND e.course_id=:course AND e.student_id=:student AND e.grade_revision_id=:grade
           AND e.source_type='effective_grade' AND e.note_permission_id IS NULL
@@ -381,8 +435,8 @@ async def graded_item_practice(db, actor, profile, version=None):
         return None
     return {'id':str(current['id']), 'course_id':course, 'student_id':student,
             'profile_version_id':str(profile['id']), 'profile_version':profile['version'],
-            'method_version':'graded-item-practice-v1', 'strategy':'course_rule', 'state':'ready',
-            'reason':f"按本次逐题评分，可以继续练习{'、'.join(labels)}。", 'items':list(matches.values()),
+            'method_version':'profile-observation-practice-v1' if research else 'graded-item-practice-v1', 'strategy':'course_rule', 'state':'ready',
+            'reason':f"根据最近的作答情况，建议再练习{'、'.join(labels)}。" if research else f"按本次逐题评分，可以继续练习{'、'.join(labels)}。", 'items':list(matches.values()),
             'etag':b.etag(current['id'])}
 
 
@@ -409,7 +463,7 @@ async def read_decision(db, actor, course, student, version=None):
     if changed and await same_grade_inputs(db, profile, decision['profile_version_id']):
         view['validated_profile_version_id'] = str(profile['id'])
     elif changed:
-        if version is None and profile.get('method_kind') == 'rule_statistics' and profile.get('trigger_type') in {'grade_corrected', 'grade_effective'}:
+        if version is None and profile.get('method_kind') in ('rule_statistics', 'research_prototype') and profile.get('trigger_type') in {'grade_corrected', 'grade_effective'}:
             return await graded_item_practice(db, actor, profile)
         return _stale_view(
             view,
