@@ -32,6 +32,17 @@ class EffectiveGradeFlowTests(unittest.IsolatedAsyncioTestCase):
             FROM ea.assignment_recipient r JOIN ea.assignment_binding b ON b.id=r.binding_id;
             INSERT INTO ea.submission(org_id,course_id,attempt_id,student_id,idempotency_key,request_hash,answer_snapshot,provenance)
             SELECT org_id,course_id,id,student_id,'qa-grade',repeat('3',64),'{"content":"DO_NOT_SEND"}','demo' FROM ea.attempt''')
+        # The submitted exercise has used its only attempt. Assign a second, open practice.
+        pg.run('''INSERT INTO public.assignment(id,course_id,org_id,title) VALUES(21,10,1,'Follow-up');
+            WITH followup AS (
+                INSERT INTO ea.assignment_binding(org_id,course_id,assignment_id,version,resource_version_id,
+                    rubric_version_id,policy_version_id,publication_event_id,usergroup_id,opens_at,due_at,created_by)
+                SELECT org_id,course_id,21,1,resource_version_id,rubric_version_id,policy_version_id,
+                    publication_event_id,usergroup_id,opens_at,due_at,created_by
+                FROM ea.assignment_binding WHERE assignment_id=20
+                RETURNING id,org_id,course_id,usergroup_id
+            ) INSERT INTO ea.assignment_recipient(org_id,course_id,binding_id,student_id,usergroup_id)
+              SELECT org_id,course_id,id,2,usergroup_id FROM followup''')
         ctl = [str(pg.bins/'pg_ctl'), '-D', str(pg.cluster)]
         subprocess.run([*ctl,'-o',f"-k {root} -c listen_addresses=''",'-l',str(root/'pg.log'),'-w','start'],
                        check=True, capture_output=True, timeout=30)
@@ -127,3 +138,24 @@ class EffectiveGradeFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(evidence['record_id'],suggestion['evidence_refs'])
         self.assertEqual(calls,[1])
         self.assertIsNone(await next_grade_job(sessions,budget,inputs,allow_demo=True))
+
+        repeated = await grade(90, corrected, item_scores=[
+            {'item_id':'q1', 'score':50.0, 'feedback':'Rephrased'}, {'item_id':'q2','score':40}])
+        async with sessions() as db:
+            unchanged = await ri.read_decision(db,student_actor,10,2)
+            current_profile = await ri.current_profile(db,student_actor,10,2)
+            self.assertEqual(unchanged['id'], suggestion['id'])
+            self.assertEqual(unchanged['validated_profile_version_id'],str(current_profile['id']))
+            self.assertEqual(unchanged['state'],'ready')
+            self.assertEqual(unchanged['items'][0]['open_api_path'],suggestion['items'][0]['open_api_path'])
+        await grade(70, repeated, item_scores=[{'item_id':'q1','score':30},{'item_id':'q2','score':40}])
+        async with sessions() as db:
+            updated = await ri.read_decision(db,student_actor,10,2)
+            self.assertEqual(updated['method_version'],'graded-item-practice-v1')
+            self.assertEqual(updated['state'],'ready')
+            self.assertEqual([i['title'] for i in updated['items']], ['Follow-up'])
+            opened = await ri.read_decision(db,student_actor,10,2,updated['id'])
+            self.assertEqual(opened['items'][0]['binding_id'], updated['items'][0]['binding_id'])
+            retired = await ri.read_decision(db,student_actor,10,2,suggestion['id'])
+            self.assertEqual(retired['state'],'stale')
+        self.assertEqual(calls,[1])

@@ -145,7 +145,8 @@ class Acceptance:
     def make_binding(self, resource_version, publication, rubric=None, new_rubric=None, label="mixed"):
         course = self.get("teacher_a", f'/courses/{self.course["id"]}')
         now = datetime.now(timezone.utc)
-        body = {"assignment_id": None, "title": f"验收演示 {label} {self.run_id}", "description": "真实 API 验收创建；仅含合成演示数据。",
+        title = next(r["title"] for r in course["resources"] if r["id"] == resource_version)
+        body = {"assignment_id": None, "title": title, "description": "请独立完成练习，提交后查看反馈。",
                 "resource_version_id": resource_version, "rubric_version_id": rubric, "new_rubric": new_rubric,
                 "policy_version_id": self.course["policy_id"], "publication_event_id": publication,
                 "usergroup_id": self.course["class_id"], "opens_at": (now - timedelta(minutes=5)).isoformat(),
@@ -219,7 +220,10 @@ class Acceptance:
         self.check("review resolution stored", resolved["status"] == "retained")
         state = self.get("student_a", f'/courses/{self.course["id"]}/students/{self.accounts["student_a"]["user_id"]}/learning-state')
         self.check("profile honestly identifies rule statistics", state["method_kind"] == "rule_statistics" and state["runtime_capability_status"] == "unconfigured")
-        self.check("grade correction triggers fresh profile", state["trigger_type"] == "grade_corrected" and state["trigger_grade_id"] == history[0]["id"])
+        self.check("student sees the update without internal evidence", state["trigger_type"] == "grade_corrected"
+                   and state["trigger_grade_id"] is None and state["evidence"] == [])
+        teacher_state = self.get("teacher_a", f'/courses/{self.course["id"]}/students/{self.accounts["student_a"]["user_id"]}/learning-state')
+        self.check("teacher can trace the corrected grade", teacher_state["trigger_grade_id"] == history[0]["id"])
         self.call("student cannot read another student learning state", "student_b", "GET", f'/courses/{self.course["id"]}/students/{self.accounts["student_a"]["user_id"]}/learning-state', expected=403)
 
     def evaluate(self, sid, current, score):

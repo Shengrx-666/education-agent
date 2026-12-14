@@ -296,6 +296,20 @@ def _decision_view(decision, snapshot):
     }
 
 
+def student_recommendation(view):
+    """Keep the navigation and learning guidance; citations remain in the audit record."""
+    keys = ('id','recommendation_version_id','profile_version','profile_version_id','course_id','student_id',
+            'strategy','state','provenance','method_version','reason','items','etag','concept_ids',
+            'task_id','created_at','invalidation','availability','validated_profile_version_id')
+    result = {key: view[key] for key in keys if key in view}
+    if view['state'] == 'insufficient_evidence':
+        result['reason'] = '当前学习记录还不足以选择针对性练习。'
+    elif view['state'] != 'stale' and view.get('research_reason') == view['reason']:
+        # Older imports may store the raw model response as their only reason.
+        result['reason'] = '已根据本课程的学习记录选择后续练习目标。'
+    return result
+
+
 # 构造统一旧推荐失效投影，保留版本审计信息但清空所有可执行入口。
 def _stale_view(view, code, reason, **details):
     invalidation = {'code': code, **details}
@@ -306,11 +320,80 @@ def _stale_view(view, code, reason, **details):
     return stale
 
 
+async def same_grade_inputs(db, profile, original_id):
+    """Only grade-only projections can reuse a decision after a score-neutral correction."""
+    if profile.get('trigger_type') != 'grade_corrected' or profile.get('method_version') != 'effective-grade-statistics-v1':
+        return False
+    original = await b.one(db, """SELECT evidence_manifest FROM ea.profile_version
+        WHERE id=:id AND org_id=:org AND course_id=:course AND student_id=:student
+          AND method_kind='rule_statistics' AND method_version=:method AND provenance=:source""",
+        id=original_id, org=profile['org_id'], course=profile['course_id'], student=profile['student_id'],
+        method=profile['method_version'], source=profile['provenance'])
+    if not original:
+        return False
+    before, after = ({str(e['evidence_id']) for e in p['evidence_manifest']} for p in (original, profile))
+    if not before or len(before) != len(after):
+        return False
+    rows = await b.rows(db, """SELECT e.id,g.submission_id,e.knowledge_point_id,e.provenance,e.judgment_source,e.summary
+        FROM ea.evidence_event e JOIN ea.grade_revision g ON g.id=e.grade_revision_id
+        WHERE e.org_id=:org AND e.course_id=:course AND e.student_id=:student
+          AND e.source_type='effective_grade' AND e.note_permission_id IS NULL AND e.id=ANY(CAST(:ids AS uuid[]))""",
+        org=profile['org_id'], course=profile['course_id'], student=profile['student_id'], ids=sorted(before | after))
+    if len(rows) != len(before | after):
+        return False
+    def grade_inputs(ids):
+        return {(r['submission_id'], r['knowledge_point_id']): (r['provenance'], r['judgment_source'], r['summary'])
+                for r in rows if str(r['id']) in ids}
+
+    old_inputs, new_inputs = grade_inputs(before), grade_inputs(after)
+    return len(old_inputs) == len(before) and old_inputs == new_inputs
+
+
+async def graded_item_practice(db, actor, profile, version=None):
+    """Select available course exercises from the latest effective per-question marks."""
+    if not profile or profile.get('method_kind') != 'rule_statistics' or profile.get('trigger_type') not in {'grade_corrected', 'grade_effective'}:
+        return None
+    course, student = profile['course_id'], profile['student_id']
+    current = await b.one(db, """SELECT id FROM ea.recommendation_version
+        WHERE org_id=:org AND course_id=:course AND student_id=:student AND profile_version_id=:profile
+          AND method_version='course-deadline-rule-v1' ORDER BY created_at DESC,id DESC LIMIT 1""",
+        org=actor.org_id, course=course, student=student, profile=profile['id'])
+    if not current or (version is not None and str(version) != str(current['id'])):
+        return None
+    points = await b.rows(db, """SELECT DISTINCT k.code,k.label FROM ea.evidence_event e
+        JOIN ea.knowledge_point k ON k.id=e.knowledge_point_id
+        WHERE e.org_id=:org AND e.course_id=:course AND e.student_id=:student AND e.grade_revision_id=:grade
+          AND e.source_type='effective_grade' AND e.note_permission_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM ea.grade_revision g WHERE g.supersedes_id=e.grade_revision_id)
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements(e.summary->'item_scores') item
+              WHERE (item->>'score')::numeric < (item->>'maximum_score')::numeric)
+        ORDER BY k.code,k.label""", org=actor.org_id, course=course, student=student, grade=profile['trigger_grade_id'])
+    matches = {}
+    labels = []
+    for point in points:
+        items = await live_matches(db, actor, course, [point['code']], str(profile['id']), lock=version is not None)
+        if items:
+            labels.append(point['label'])
+        for item in items:
+            item['open_api_path'] = f"/courses/{course}/students/{student}/recommendations/{current['id']}/exercises/{item['binding_id']}"
+            matches.setdefault(item['binding_id'], item)
+    if not matches:
+        return None
+    return {'id':str(current['id']), 'course_id':course, 'student_id':student,
+            'profile_version_id':str(profile['id']), 'profile_version':profile['version'],
+            'method_version':'graded-item-practice-v1', 'strategy':'course_rule', 'state':'ready',
+            'reason':f"按本次逐题评分，可以继续练习{'、'.join(labels)}。", 'items':list(matches.values()),
+            'etag':b.etag(current['id'])}
+
+
 # 读取正式 B 推荐并实时区分画像、证据和练习资源三类失效原因。
 async def read_decision(db, actor, course, student, version=None):
     profile = await current_profile(db, actor, course, student)
     decision = await _decision_row(db, actor, course, student, version)
     if not decision:
+        practice = await graded_item_practice(db, actor, profile, version)
+        if practice is not None:
+            return practice
         if version is not None:
             fail('STALE_RECOMMENDATION', 409)
         return None
@@ -322,7 +405,12 @@ async def read_decision(db, actor, course, student, version=None):
             'profile_unavailable',
             '生成本推荐的画像当前不可用，请等待画像和推荐更新。',
         )
-    if str(decision['profile_version_id']) != str(profile['id']):
+    changed = str(decision['profile_version_id']) != str(profile['id'])
+    if changed and await same_grade_inputs(db, profile, decision['profile_version_id']):
+        view['validated_profile_version_id'] = str(profile['id'])
+    elif changed:
+        if version is None and profile.get('method_kind') == 'rule_statistics' and profile.get('trigger_type') in {'grade_corrected', 'grade_effective'}:
+            return await graded_item_practice(db, actor, profile)
         return _stale_view(
             view,
             'profile_superseded',
@@ -341,7 +429,7 @@ async def read_decision(db, actor, course, student, version=None):
         return {**view, 'state': 'insufficient_evidence'}
     resources = snap['resources']
     if resources:
-        visible = await live_matches(db, actor, course, snap['concept_ids'], snap['profile_version_id'],
+        visible = await live_matches(db, actor, course, snap['concept_ids'], str(profile['id']),
                                      lock=version is not None)
         pins = {p['binding_id']: p for p in resources}
         for item in visible:

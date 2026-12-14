@@ -777,9 +777,8 @@
     },
     {
       "operationId": "getEducationEvidenceContent",
-      "summary": "二次鉴权读取证据原文",
+      "summary": "教师查看评分依据",
       "pages": [
-        "S08",
         "T11"
       ],
       "requirements": [
@@ -794,10 +793,10 @@
         "ea.note_permission",
         "public.learner_note"
       ],
-      "preconditions": "先验profile范围，再按源正文P06/P11；本人按所有权读取本人笔记；教师必须有有效teacher_read，profile_use不授予教师原文权；教师共享撤销立即拒绝；summary权不推出正文权。",
+      "preconditions": "仅获授 evidence.read 且授权范围覆盖该课程与学生的教师可读取有效评分依据。",
       "method": "GET",
       "path": "/api/v1/education/evidence/{evidence_id}/content",
-      "permission": "source permission plus evidence.read for teacher",
+      "permission": "teacher with scoped evidence.read",
       "request_schema": null,
       "response_schema": "EvidenceContent",
       "write": false
@@ -1231,7 +1230,6 @@
       "scope": "D*",
       "operation_ids": [
         "getEducationLearningState",
-        "getEducationEvidenceContent",
         "getEducationRecommendations"
       ],
       "reused_upstream_operations": [],

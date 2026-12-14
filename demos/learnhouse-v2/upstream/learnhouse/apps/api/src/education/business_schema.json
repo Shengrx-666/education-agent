@@ -3732,7 +3732,6 @@
           "id",
           "rank",
           "knowledge_point_id",
-          "evidence_id",
           "resource_version_id",
           "binding_id",
           "recipient_id",
@@ -3743,6 +3742,10 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "title": {"type": "string"},
+          "resource_version": {"type": "integer"},
+          "provenance": {"type": "string"},
+          "start_option": {"type": "object"},
           "binding_id": {"type": "string", "format": "uuid"},
           "binding_version": {"type": "integer", "minimum": 1},
           "recipient_id": {"type": "string", "format": "uuid"},
@@ -3818,6 +3821,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "validated_profile_version_id": {"type": "string", "format": "uuid", "description": "成绩输入等价时最近核对的当前画像。"},
           "bank_gap": {
             "type": "object",
             "additionalProperties": false,

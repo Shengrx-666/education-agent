@@ -1902,6 +1902,15 @@ function Binding({
       setBusy(false)
     }
   }
+  if (source && state.error) {
+    const course = source.split('/')[2]
+    return <Notice error>
+      <p>{state.error}</p>
+      <Link className={buttonClass('secondary', 'sm')} href={pathFor('student', `/courses/${course}/state`)}>
+        查看当前学习建议
+      </Link>
+    </Notice>
+  }
   return (
     <AsyncContent state={state}>
       {(d) => (
@@ -2595,10 +2604,12 @@ function ResearchRunStatus({
 function ResearchSuggestion({
   decision,
   profile,
+  knowledgePoints,
   onRefresh,
 }: {
   decision: D
   profile: D
+  knowledgePoints: D[]
   onRefresh: () => void
 }) {
   if (decision.state === 'stale')
@@ -2616,38 +2627,19 @@ function ResearchSuggestion({
         </div>
       </Notice>
     )
-  const cited = new Set(
-    decision.evidence_citations?.length
-      ? decision.evidence_citations.flatMap((item: D) => item.evidence_ids || [])
-      : Object.values(decision.evidence_refs || {}).flat()
-  )
-  const evidence = (profile.evidence || []).filter((e: D) => cited.has(e.id) && e.content_access === 'allowed')
   const prefix = `/courses/${decision.course_id}/students/${decision.student_id}/recommendations/${decision.id}/exercises/`
   return (
     <div className="edu-stack">
       <p className="edu-small edu-muted">
-        正式 B 推荐 · 画像版本 {decision.version_context?.profile_version ?? profile.version}
-        {' · '}推荐版本 {String(decision.recommendation_version_id || decision.id).slice(0, 8)}
-        {' · '}{label(decision.provenance)}
+        {decision.method_version === 'graded-item-practice-v1'
+          ? '按最新评分选出的练习'
+          : decision.validated_profile_version_id ? '已按最新评分重新核对原推荐' : '个性化推荐'}
+        {' · '}画像版本 {profile.version}
+        {decision.strategy === 'research_B' && <> · {label(decision.provenance)}</>}
       </p>
       <p>{decision.reason}</p>
-      {decision.research_reason && decision.research_reason !== decision.reason && (
-        <details>
-          <summary>查看研究模型的原始选择理由</summary>
-          <p className="edu-small edu-muted mt-2">{decision.research_reason}</p>
-        </details>
-      )}
-      {decision.concept_ids?.length > 0 && <p>目标知识点：{decision.concept_ids.join('、')}</p>}
-      {evidence.length > 0 ? (
-        <div>
-          <h3>本次推荐引用的依据</h3>
-          <ul>{evidence.map((e: D) => (
-            <li key={e.id}>{e.source_type === 'effective_grade' ? e.summary_text :
-              (e.summary?.text || (e.source_type === 'consented_note' ? '已授权的学习笔记' : '学习观察'))}
-              {' · '}{date(e.observed_at)}</li>
-          ))}</ul>
-        </div>
-      ) : <p className="edu-muted">暂无可展示的引用依据。</p>}
+      {decision.concept_ids?.length > 0 && <p>目标知识点：{decision.concept_ids.map((code: string) =>
+        knowledgePoints.find((point) => point.code === code)?.label || code).join('、')}</p>}
       {decision.state === 'insufficient_evidence' && <Notice>证据不足，本次未选择练习目标。</Notice>}
       {decision.state === 'no_content' && <Notice>已选定知识目标，暂时没有可访问的练习。</Notice>}
       {decision.availability?.status === 'partial' && (
@@ -2776,6 +2768,7 @@ function LearningState({
   function refreshLearningData() {
     state.reload()
     rec.reload()
+    if (role === 'student') research.reload()
   }
   return (
     <AsyncContent state={state}>
@@ -2786,7 +2779,7 @@ function LearningState({
             研究画像。没有证据的知识点保持“证据不足”。
           </Notice>
           {error && <Notice error>{error}</Notice>}
-          {role === 'student' && (
+          {role === 'student' && (research.data?.state !== 'not_started' || rec.data?.state !== 'ready') && (
             <AsyncContent state={research}>
               {(status) => <ResearchRunStatus status={status} busy={researchBusy}
                 onCommand={commandResearch} onRefresh={research.reload} />}
@@ -2825,18 +2818,26 @@ function LearningState({
             )}
           </Panel>
           <Panel padded>
-            <h2 className="mb-4">下一步学习建议</h2>
+            <div className="edu-inline justify-between mb-4">
+              <h2>下一步学习建议</h2>
+              <Button onClick={refreshLearningData}>刷新建议</Button>
+            </div>
             {rec.loading || state.loading ? (
               <Notice>正在读取学习建议…</Notice>
             ) : (
               <AsyncContent state={rec}>
                 {(decision) => {
+                  // Superseded decisions refer to their old profile and separately identify the new one.
+                  const superseded = decision.strategy === 'research_B' && decision.state === 'stale' &&
+                    decision.invalidation?.code === 'profile_superseded' &&
+                    !!d.profile_version_id && decision.invalidation.current_profile_version_id === d.profile_version_id
                   if (
                     String(decision.course_id) !== String(course.course.id) ||
                     String(d.course_id) !== String(course.course.id) ||
                     decision.student_id !== studentId ||
                     d.student_id !== studentId ||
-                    decision.profile_version_id !== d.profile_version_id
+                    (decision.profile_version_id !== d.profile_version_id &&
+                      !(decision.validated_profile_version_id && decision.validated_profile_version_id === d.profile_version_id) && !superseded)
                   )
                     return (
                       <Notice>
@@ -2851,6 +2852,17 @@ function LearningState({
                         </Button>
                       </Notice>
                     )
+                  if (superseded)
+                    return (
+                      <Notice>
+                        <p>当前画像版本 {d.version} 暂无新的研究推荐。</p>
+                        <p>上一次推荐{decision.profile_version != null && `来自画像版本 ${decision.profile_version}`}，已失效。</p>
+                        <Link className={buttonClass('secondary', 'sm')}
+                          href={pathFor(role, `/courses/${course.course.id}/assignments`)}>
+                          查看课程作业
+                        </Link>
+                      </Notice>
+                    )
                   if (role === 'teacher' && decision.bank_gap) {
                     const labels = decision.bank_gap.concept_ids.map((code: string) =>
                       course.knowledge_points?.find((point: D) => point.code === code)?.label || code)
@@ -2859,8 +2871,8 @@ function LearningState({
                   }
                   if (decision.strategy === 'none')
                     return <Notice>{decision.reason || '暂无学习建议。'}</Notice>
-                  if (decision.strategy === 'research_B')
-                    return <ResearchSuggestion decision={decision} profile={d}
+                  if (decision.strategy === 'research_B' || decision.method_version === 'graded-item-practice-v1')
+                    return <ResearchSuggestion decision={decision} profile={d} knowledgePoints={course.knowledge_points || []}
                       onRefresh={refreshLearningData} />
                   if (decision.strategy !== 'course_rule')
                     return <Notice>当前页面尚未接入此推荐来源。</Notice>
@@ -2891,7 +2903,7 @@ function LearningState({
               </AsyncContent>
             )}
           </Panel>
-          <Panel padded>
+          {role === 'teacher' && <Panel padded>
             <h2 className="mb-3">依据与来源</h2>
             {d.evidence?.length ? (
               d.evidence.map((e: D) => (
@@ -2950,7 +2962,7 @@ function LearningState({
                 </Button>
               </div>
             )}
-          </Panel>
+          </Panel>}
           {role === 'teacher' && (
             <Panel padded>
               <form

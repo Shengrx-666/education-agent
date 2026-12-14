@@ -5161,8 +5161,8 @@
     "/evidence/{evidence_id}/content": {
       "get": {
         "operationId": "getEducationEvidenceContent",
-        "summary": "二次鉴权读取证据原文",
-        "description": "先验profile范围，再按源正文P06/P11；本人按所有权读取本人笔记；教师必须有有效teacher_read，profile_use不授予教师原文权；教师共享撤销立即拒绝；summary权不推出正文权。\n所有对象跨org/course/student关系都由服务端解析验证；客户端传入ID不能产生授权。",
+        "summary": "教师查看评分依据",
+        "description": "仅获授 evidence.read 且授权范围覆盖该课程与学生的教师可读取有效评分依据。",
         "tags": [
           "education"
         ],
@@ -5281,17 +5281,16 @@
           }
         },
         "x-pages": [
-          "S08",
           "T11"
         ],
-        "x-permissions": "source permission plus evidence.read for teacher",
+        "x-permissions": "teacher with scoped evidence.read",
         "x-tables": [
           "ea.evidence_event",
           "ea.submission",
           "ea.note_permission",
           "public.learner_note"
         ],
-        "x-transaction-preconditions": "先验profile范围，再按源正文P06/P11；本人按所有权读取本人笔记；教师必须有有效teacher_read，profile_use不授予教师原文权；教师共享撤销立即拒绝；summary权不推出正文权。",
+        "x-transaction-preconditions": "仅获授 evidence.read 且授权范围覆盖该课程与学生的教师可读取有效评分依据。",
         "x-implementation-status": "design_only"
       }
     },
@@ -10941,7 +10940,6 @@
           "id",
           "rank",
           "knowledge_point_id",
-          "evidence_id",
           "resource_version_id",
           "binding_id",
           "recipient_id",
@@ -10952,6 +10950,10 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "title": {"type": "string"},
+          "resource_version": {"type": "integer"},
+          "provenance": {"type": "string"},
+          "start_option": {"type": "object"},
           "binding_id": {"type": "string", "format": "uuid"},
           "binding_version": {"type": "integer", "minimum": 1},
           "recipient_id": {"type": "string", "format": "uuid"},
@@ -11027,6 +11029,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "validated_profile_version_id": {"type": "string", "format": "uuid", "description": "成绩输入等价时最近核对的当前画像。"},
           "bank_gap": {
             "type": "object",
             "additionalProperties": false,

@@ -26,6 +26,7 @@ def reject(code, status=400, message=''):
 def load_modules():
     # Replace infrastructure only. Execute the real mapping/import functions.
     business = ModuleType('src.education.business')
+    business.BINDING_TITLE_SQL = "ab.rules_snapshot->>'title'"
     security = ModuleType('src.education.security')
     security.fail = reject
     security.require_course = AsyncMock()

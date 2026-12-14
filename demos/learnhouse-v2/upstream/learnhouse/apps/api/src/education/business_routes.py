@@ -800,7 +800,7 @@ async def recommend(course_id:int,student_id:int,request:Request,actor=Depends(r
     if actor.role == 'student':
         decision = await ri.read_decision(db, actor, course_id, student_id)
         if decision is not None:
-            return decision
+            return ri.student_recommendation(decision)
     result = await b.recommendations(db,actor,course_id,student_id)
     if actor.role == 'teacher':
         gap = await ri.teacher_bank_gap(db, actor, course_id, student_id, result['profile_version_id'])
@@ -878,12 +878,12 @@ async def open_exercise_match(course_id: int, binding_id: UUID, resource_version
 @router.get('/evidence/{evidence_id}/content')
 @safe
 async def evidence(evidence_id:UUID,request:Request,actor=Depends(require_actor),db=Depends(get_db_session)):
+    if actor.role!='teacher':fail('SCOPE_DENIED',403)
     e=b.must(await b.one(db,'SELECT * FROM ea.evidence_event WHERE id=:id AND org_id=:org',id=evidence_id,org=actor.org_id))
-    if actor.role=='student' and actor.user_id!=e['student_id']:fail('SCOPE_DENIED',403)
-    await require_course(db,actor,e['course_id'],action='evidence.read' if actor.role=='teacher' else None,student_id=e['student_id'])
+    await require_course(db,actor,e['course_id'],action='evidence.read',student_id=e['student_id'])
     if e['source_type']!='effective_grade':fail('CAPABILITY_NOT_IMPLEMENTED',409,'本版此入口只接有效成绩证据')
     g=b.must(await b.one(db,'SELECT submission_id FROM ea.grade_revision WHERE id=:id',id=e['grade_revision_id']))
-    submission=await b.submission_row(db,actor,g['submission_id'],'evidence.read' if actor.role=='teacher' else None)
+    submission=await b.submission_row(db,actor,g['submission_id'],'evidence.read')
     version=b.must(await b.one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=submission['resource_version_id']))
     grades=await b.grades(db,submission['id'])
     return b.clean({'evidence_id':str(evidence_id),'source_type':'effective_grade','submission_id':str(g['submission_id']),'question_content':version['content'],'answer_snapshot':submission['answer_snapshot'],'effective_grade':grades[0] if grades else None})

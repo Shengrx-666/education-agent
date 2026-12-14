@@ -160,7 +160,7 @@ def verify(db, client, private, actor, sample):
     assert first == replay
     view = call('GET',base)
     assert view['id'] == first['recommendation_version_id'] and view['strategy'] == 'research_B'
-    assert view['reason'] == '合成测试理由' and view['provenance'] == 'simulated' and view['evidence_refs']['synthetic-e1']
+    assert view['reason'] and view['provenance'] == 'simulated' and 'evidence_refs' not in view
     link = view['items'][0]['open_api_path']
     assert call('GET',link)['question_content']['questions']
     snap, = db.execute("SELECT payload FROM ea.outbox_event WHERE event_type='recommendation.imported.B.v1'").fetchone()

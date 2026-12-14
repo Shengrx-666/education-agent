@@ -21,6 +21,19 @@ SCHEMAS = json.loads(Path(__file__).with_name('business_schema.json').read_text(
 CHECKER = FormatChecker()
 
 
+# Published bindings keep the original title. Only legacy acceptance-run labels
+# use the current assignment name so that existing attempts keep their binding.
+BINDING_TITLE_SQL = """CASE WHEN ab.rules_snapshot->>'title' ~ '^验收演示 .+ [0-9]{8}T[0-9]{6}Z-[0-9a-f]+$'
+    THEN COALESCE(NULLIF(a.title, ab.rules_snapshot->>'title'), v.content->>'title', a.title)
+    ELSE COALESCE(ab.rules_snapshot->>'title', a.title, v.content->>'title') END"""
+
+
+def visible_content(content, actor):
+    if actor.role == 'student' and content:
+        return {**content, 'source_refs': []}
+    return content
+
+
 def canonical(value):
     return json.dumps(jsonable_encoder(value),ensure_ascii=False,sort_keys=True,separators=(',',':'))
 
@@ -196,7 +209,7 @@ async def get_resource(db,actor,resource_id):
     if selected is None:fail('SCOPE_DENIED',403,'没有可访问的已发布版本')
     classes=await allowed_class_ids(db,actor,r['course_id'])
     summary,checks,events=await version_summary(db,selected,classes)
-    result={'resource_id':r['id'],'course_id':r['course_id'],'title':summary['title'],'kind':r['kind'],'version':summary,'content':selected['content'],'etag':etag(selected['version'])}
+    result={'resource_id':r['id'],'course_id':r['course_id'],'title':summary['title'],'kind':r['kind'],'version':summary,'content':visible_content(selected['content'],actor),'etag':etag(selected['version'])}
     if actor.role=='teacher':
         await require_course(db,actor,r['course_id'],action='content.read')
         result.update(restricted_content=selected['restricted_content'],checks=checks,publication_events=events,version_history=[(await version_summary(db,v,classes))[0] for v in versions])
@@ -261,7 +274,12 @@ async def get_course(db,actor,course_id):
 
 
 async def binding_row(db,actor,binding_id,action=None):
-    b=must(await one(db,"SELECT b.*,COALESCE(b.rules_snapshot->>'title',a.title) title,COALESCE(b.rules_snapshot->>'description',a.description) description,r.criteria,r.maximum_score,v.content,v.restricted_content FROM ea.assignment_binding b JOIN public.assignment a ON a.id=b.assignment_id JOIN ea.rubric_version r ON r.id=b.rubric_version_id JOIN ea.resource_version v ON v.id=b.resource_version_id WHERE b.id=:id AND b.org_id=:org",id=binding_id,org=actor.org_id))
+    b=must(await one(db,f"""SELECT ab.*, {BINDING_TITLE_SQL} AS title,
+        COALESCE(NULLIF(ab.rules_snapshot->>'description','真实 API 验收创建；仅含合成演示数据。'),a.description) AS description,
+        r.criteria,r.maximum_score,v.content,v.restricted_content
+        FROM ea.assignment_binding ab JOIN public.assignment a ON a.id=ab.assignment_id
+        JOIN ea.rubric_version r ON r.id=ab.rubric_version_id JOIN ea.resource_version v ON v.id=ab.resource_version_id
+        WHERE ab.id=:id AND ab.org_id=:org""",id=binding_id,org=actor.org_id))
     await require_course(db,actor,b['course_id'],action=action,class_id=b['usergroup_id'],student_id=actor.user_id if actor.role=='student' else None)
     if actor.role=='student':
         rec=await one(db,'SELECT id FROM ea.assignment_recipient WHERE binding_id=:b AND student_id=:u',b=binding_id,u=actor.user_id)
@@ -287,7 +305,7 @@ async def list_bindings(db,actor,course_id):
 async def get_binding(db,actor,binding_id):
     b=await binding_row(db,actor,binding_id)
     result={k:b[k] for k in ['id','assignment_id','org_id','course_id','version','title','description','resource_version_id','rubric_version_id','policy_version_id','publication_event_id','usergroup_id','opens_at','due_at','max_attempts','answer_release','allow_review','status']}
-    result.update(binding_id=b['id'],recipient=None,own_submission_ids=[],grading_criteria=b['criteria'],maximum_score=b['maximum_score'],question_content=b['content'],etag=binding_etag(b))
+    result.update(binding_id=b['id'],recipient=None,own_submission_ids=[],grading_criteria=b['criteria'],maximum_score=b['maximum_score'],question_content=visible_content(b['content'],actor),etag=binding_etag(b))
     if actor.role=='student':
         rec=must(await one(db,'SELECT id,binding_id,student_id,usergroup_id FROM ea.assignment_recipient WHERE binding_id=:id AND student_id=:u',id=binding_id,u=actor.user_id))
         rec['active_grants']=await rows(db,'SELECT id,grant_kind,starts_at,expires_at,allowed_attempts FROM ea.resubmission_grant WHERE recipient_id=:id AND revoked_at IS NULL AND starts_at<=now() AND expires_at>now()',id=rec['id'])
@@ -309,6 +327,8 @@ async def get_binding(db,actor,binding_id):
         elif b['answer_release']=='after_effective' and sub:
             effective=await one(db,'SELECT g.id FROM ea.grade_revision g JOIN ea.submission s ON s.id=g.submission_id JOIN ea.attempt a ON a.id=s.attempt_id WHERE a.binding_id=:b AND s.student_id=:u LIMIT 1',b=binding_id,u=actor.user_id)
             if effective:result['answer_key']=b['restricted_content']
+        if result.get('answer_key'):
+            result['answer_key'] = {'answers': result['answer_key'].get('answers', []), 'grading_notes': ''}
     elif actor.role=='teacher':
         await require_course(db,actor,b['course_id'],action='task.manage',class_id=b['usergroup_id'])
         result['recipients']=await rows(db,'SELECT r.id,r.binding_id,r.student_id,r.usergroup_id,u.username display_name FROM ea.assignment_recipient r JOIN public."user" u ON u.id=r.student_id WHERE r.binding_id=:b ORDER BY r.student_id',b=binding_id)
@@ -327,7 +347,7 @@ async def get_attempt(db,actor,attempt_id):
     a=await attempt_row(db,actor,attempt_id)
     v=must(await one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=a['resource_version_id']))
     result={k:a[k] for k in ['id','binding_id','recipient_id','student_id','attempt_no','resource_version_id','rubric_version_id','status','draft','draft_revision','resubmission_grant_id','updated_at']}
-    result.update(question_content=v['content'],draft_hash=digest(a['draft']),etag=etag(a['draft_revision']))
+    result.update(question_content=visible_content(v['content'],actor),draft_hash=digest(a['draft']),etag=etag(a['draft_revision']))
     return clean(result)
 
 
@@ -354,7 +374,7 @@ async def get_submission(db,actor,submission_id):
     history=await grades(db,submission_id);current=history[0] if history else None
     receipt={k:s[k] for k in ['attempt_id','receipt_id','student_id','accepted_at','provenance']};receipt.update(submission_id=s['id'],evaluation_state='effective' if current else 'needs_teacher',etag=etag(current['revision'] if current else 0))
     v=await one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=s['resource_version_id'])
-    result={'receipt':receipt,'binding_id':s['binding_id'],'course_id':s['course_id'],'recipient_id':s['recipient_id'],'answer_snapshot':s['answer_snapshot'],'question_content':v['content'],'resource_version_id':s['resource_version_id'],'rubric_version_id':s['rubric_version_id'],'effective_grade':current,'grade_history':history,'reviews':await rows(db,'SELECT id,grade_revision_id,request_text,status,resolution,resolved_revision_id,created_at FROM ea.review_request WHERE submission_id=:id ORDER BY created_at DESC',id=submission_id),'pipeline':{'evaluation':'effective' if current else 'needs_teacher','profile':'ready' if current else 'not_connected','recommendation':'ready' if current else 'not_connected'},'etag':receipt['etag']}
+    result={'receipt':receipt,'binding_id':s['binding_id'],'course_id':s['course_id'],'recipient_id':s['recipient_id'],'answer_snapshot':s['answer_snapshot'],'question_content':visible_content(v['content'],actor),'resource_version_id':s['resource_version_id'],'rubric_version_id':s['rubric_version_id'],'effective_grade':current,'grade_history':history,'reviews':await rows(db,'SELECT id,grade_revision_id,request_text,status,resolution,resolved_revision_id,created_at FROM ea.review_request WHERE submission_id=:id ORDER BY created_at DESC',id=submission_id),'pipeline':{'evaluation':'effective' if current else 'needs_teacher','profile':'ready' if current else 'not_connected','recommendation':'ready' if current else 'not_connected'},'etag':receipt['etag']}
     if actor.role=='teacher':
         result['candidate_evaluations']=await rows(db,"SELECT id,submission_id,source,outcome,score,maximum_score,details->'item_scores' item_scores,feedback->>'text' feedback,producer_version,created_at FROM ea.evaluation WHERE submission_id=:id ORDER BY created_at DESC",id=submission_id)
     result['reviews']=[await review_view(db,r['id']) for r in result['reviews']]
@@ -369,7 +389,7 @@ async def learning_state(db,actor,course_id,student_id):
     if actor.role=='student' and student_id!=actor.user_id:fail('SCOPE_DENIED',403)
     p=await one(db,'SELECT * FROM ea.profile_version WHERE org_id=:org AND course_id=:course AND student_id=:student ORDER BY version DESC LIMIT 1',org=actor.org_id,course=course_id,student=student_id)
     evidence=[]
-    if p:
+    if p and actor.role=='teacher':
         ids=[e['evidence_id'] for e in p['evidence_manifest']]
         for eid in ids:
             evidence.append(await one(db,'SELECT id,knowledge_point_id,source_type,provenance,judgment_source,summary,observed_at,grade_revision_id FROM ea.evidence_event WHERE id=:id AND org_id=:org AND student_id=:student',id=eid,org=actor.org_id,student=student_id))
@@ -393,7 +413,11 @@ async def learning_state(db,actor,course_id,student_id):
         item['summary_text'] = text
         item['content_access'] = access
     stats=await rows(db,'SELECT g.id, e.score,e.maximum_score,e.source FROM ea.grade_revision g JOIN ea.evaluation e ON e.id=g.evaluation_id WHERE g.org_id=:org AND g.course_id=:course AND g.student_id=:student AND NOT EXISTS (SELECT 1 FROM ea.grade_revision next WHERE next.supersedes_id=g.id)',org=actor.org_id,course=course_id,student=student_id)
-    return clean({'course_id':course_id,'student_id':student_id,'profile_version_id':p['id'] if p else None,'version':p['version'] if p else 0,'method_kind':'rule_statistics' if p else None,'capability_status':'not_connected','runtime_capability_status':'unconfigured','update_status':'ready' if p else 'not_started','states':p['states'] if p else {},'research_fields':{},'evidence':evidence,'statistics':{'effective_results':len(stats),'score_sum':sum(float(s['score']) for s in stats),'maximum_sum':sum(float(s['maximum_score']) for s in stats),'description':'有效成绩的确定性统计，不是知识掌握概率'},'research_status':'stale' if p and p['trigger_type']=='grade_corrected' else 'not_connected','etag':etag(p['version'] if p else 0),'trigger_type':p['trigger_type'] if p else None,'trigger_event_key':p['trigger_event_key'] if p else None,'trigger_grade_id':p['trigger_grade_id'] if p else None})
+    states = p['states'] if p else {}
+    if actor.role == 'student':
+        states = {key: {'state': point.get('state', 'unknown'), 'evidence_ids': [],
+                        'reason': '根据本课程的学习记录更新。'} for key, point in states.items()}
+    return clean({'course_id':course_id,'student_id':student_id,'profile_version_id':p['id'] if p else None,'version':p['version'] if p else 0,'method_kind':'rule_statistics' if p else None,'capability_status':'not_connected','runtime_capability_status':'unconfigured','update_status':'ready' if p else 'not_started','states':states,'research_fields':{},'evidence':evidence,'statistics':{'effective_results':len(stats),'score_sum':sum(float(s['score']) for s in stats),'maximum_sum':sum(float(s['maximum_score']) for s in stats),'description':'有效成绩的确定性统计，不是知识掌握概率'},'research_status':'stale' if p and p['trigger_type']=='grade_corrected' else 'not_connected','etag':etag(p['version'] if p else 0),'trigger_type':p['trigger_type'] if p else None,'trigger_event_key':p['trigger_event_key'] if p and actor.role=='teacher' else None,'trigger_grade_id':p['trigger_grade_id'] if p and actor.role=='teacher' else None})
 
 
 async def recommendations(db,actor,course_id,student_id):
@@ -411,6 +435,9 @@ async def recommendations(db,actor,course_id,student_id):
                 if b['status']!='assigned':continue
                 current=await one(db,'SELECT action FROM ea.publication_event WHERE resource_version_id=:v AND usergroup_id=:g ORDER BY event_no DESC LIMIT 1',v=b['resource_version_id'],g=b['usergroup_id'])
                 if not current or current['action']!='publish':continue
+                item['title'] = b['title']
+            if actor.role == 'student':
+                item.pop('evidence_id', None)
             items.append(item)
     return clean({'id':r['id'] if r else None,'course_id':course_id,'student_id':student_id,'profile_version_id':state['profile_version_id'],'method_version':r['method_version'] if r else None,'strategy':'course_rule' if r else 'none','state':'ready' if items else 'no_content','reason':r['reason'] if r else '完成一次作答并形成有效成绩后生成下一步课程任务建议','items':items,'etag':etag(str(r['id']) if r else '0')})
 

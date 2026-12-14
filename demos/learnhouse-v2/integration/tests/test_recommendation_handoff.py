@@ -240,21 +240,13 @@ class HandoffTests(DemoTestBase):
         self.assertEqual(view['task_id'], receipt['task_id'])
         self.assertEqual(view['profile_version'], 1)
         self.assertEqual((view['state'],view['provenance']),('ready','simulated'))
-        self.assertTrue(view['evidence_refs']['synthetic-e1'])
-        self.assertEqual(view['evidence_citations'], [{
-            'record_id': 'synthetic-e1',
-            'evidence_ids': view['evidence_refs']['synthetic-e1'],
-        }])
-        self.assertEqual(view['evidence_count'], 1)
-        self.assertEqual(view['reasoning']['display_reason'], view['reason'])
-        self.assertEqual(view['reasoning']['research_reason'], view['research_reason'])
-        self.assertNotEqual(view['reason'], view['research_reason'])
-        self.assertEqual(view['version_context']['recommendation_version_id'], view['id'])
-        self.assertEqual(view['version_context']['profile_version_id'], view['profile_version_id'])
-        self.assertEqual(view['version_context']['profile_version'], 1)
-        self.assertEqual(view['version_context']['task_id'], receipt['task_id'])
-        self.assertRegex(view['version_context']['context_sha256'], r'^[0-9a-f]{64}$')
-        self.assertRegex(view['version_context']['artifact_sha256'], r'^[0-9a-f]{64}$')
+        for field in ('evidence_refs','evidence_citations','evidence_count','research_reason',
+                      'reasoning','version_context','uncertainties','research_decision_id'):
+            self.assertNotIn(field, view)
+        self.assertTrue(view['reason'])
+        evidence_id = self.pg.query('SELECT id FROM ea.evidence_event LIMIT 1')[0]['id']
+        forbidden = await self.client.get('/evidence/' + evidence_id + '/content')
+        self.assertEqual(forbidden.status_code, 403)
         self.assertEqual(research_status['state'], 'succeeded')
         self.assertEqual(research_status['task_id'], receipt['task_id'])
         self.assertEqual(research_status['recommendation_version_id'], view['id'])
@@ -341,9 +333,8 @@ class HandoffTests(DemoTestBase):
                          ('stale', 'profile_superseded'))
         self.assertEqual(stale['items'], [])
         self.assertNotIn('evidence_refs', stale)
-        self.assertEqual(stale['evidence_citations'], [])
-        self.assertEqual(stale['version_context']['recommendation_version_id'], receipt['recommendation_version_id'])
-        self.assertEqual(stale['reasoning']['status'], 'stale')
+        self.assertNotIn('evidence_citations', stale)
+        self.assertNotIn('reasoning', stale)
         opened = await self.client.get(
             f"{self.base}/{receipt['recommendation_version_id']}/exercises/{binding}"
         )

@@ -66,7 +66,7 @@ async def resolve_exercises(db, actor, course_id, concept_ids, *, binding_id=Non
         fail('STALE_PROFILE', 409, '画像版本已变化，请刷新推荐')
     targets = list(dict.fromkeys(concept_ids))
     classes = await allowed_class_ids(db, actor, course_id)
-    items = await b.rows(db, """
+    items = await b.rows(db, f"""
         WITH targets AS (
             SELECT DISTINCT ON (code) id, code, version
             FROM ea.knowledge_point
@@ -79,7 +79,7 @@ async def resolve_exercises(db, actor, course_id, concept_ids, *, binding_id=Non
                EXISTS(SELECT 1 FROM ea.attempt prev WHERE prev.org_id=ab.org_id
                    AND prev.course_id=ab.course_id AND prev.student_id=rec.student_id
                    AND prev.resource_version_id=v.id AND prev.status='submitted') AS _practiced,
-               ab.publication_event_id, COALESCE(ab.rules_snapshot->>'title',r.title) AS title,
+               ab.publication_event_id, {b.BINDING_TITLE_SQL} AS title,
                (SELECT jsonb_object_agg(code,id) FROM targets) AS knowledge_point_ids,
                ab.opens_at AS _opens_at, ab.due_at AS _due_at,
                ab.max_attempts AS _max_attempts, clock_timestamp() AS _checked_at,
@@ -94,6 +94,7 @@ async def resolve_exercises(db, actor, course_id, concept_ids, *, binding_id=Non
                    '[]'::jsonb) AS _grants
         FROM ea.assignment_recipient rec
         JOIN ea.assignment_binding ab ON ab.id=rec.binding_id
+        JOIN public.assignment a ON a.id=ab.assignment_id
         JOIN ea.resource_version v ON v.id=ab.resource_version_id
         JOIN ea.resource r ON r.id=v.resource_id
         JOIN ea.publication_event pub ON pub.id=ab.publication_event_id
