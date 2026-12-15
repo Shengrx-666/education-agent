@@ -93,6 +93,47 @@ def objective_keys_valid(questions,keys,require_all=True):
     return True
 
 
+def assessment_matches(content, restricted, manifest):
+    plan = content.get('assessment')
+    if not plan or plan != manifest.get('assessment'):
+        return False
+    questions = content['questions']
+    answers = restricted.get('answers', [])
+    return (len(answers) == len(questions)
+            and {a['item_id'] for a in answers} == {q['item_id'] for q in questions}
+            and all(str(a['value']).strip() and a['rationale'].strip() for a in answers)
+            and [(q['type'],q['maximum_score']) for q in questions] == assessment_modules()[0].slots(plan)
+            and all(q.get('source_locator') and q['knowledge_point_ids'] for q in questions))
+
+
+def assessment_modules():
+    demo = Path(__file__).resolve().parents[6]
+    for root in (demo.parents[1], demo / 'integration'):
+        if str(root) not in sys.path:
+            sys.path.append(str(root))
+    from generation import assessment
+    from assessment_templates import build_templates
+    return assessment, build_templates
+
+
+async def offline_assessment(db, actor, source, ids, plan):
+    assessment, build_templates = assessment_modules()
+    targets = {}
+    for item in ids:
+        row = b.must(await b.one(db, """SELECT code FROM ea.knowledge_point
+            WHERE id=:id AND course_id=:course AND org_id=:org""",
+            id=item, course=source['course_id'], org=actor.org_id))
+        targets[row['code']] = item
+    if len(targets) != len(ids):
+        fail('INVALID_KNOWLEDGE_POINTS',422,'请选择知识点的单一版本')
+    text = source['content'].get('body_text', '')
+    try:
+        items = build_templates(plan, targets, text)
+        return assessment.project(plan, items, targets, text, str(source['id']), source['content_hash'])
+    except ValueError as exc:
+        fail('INVALID_ASSESSMENT',422,str(exc))
+
+
 async def deterministic_checks(db,actor,v):
     content=v['content'];qs=content.get('questions',[])
     restricted=v['restricted_content'] or {'answers':[],'grading_notes':''}
@@ -116,7 +157,12 @@ async def deterministic_checks(db,actor,v):
         if not source:scope=False;source_ready=False
         elif source['processing_state']!='ready':source_ready=False
     truth=True
-    if v['generation_mode']=='rule_template':
+    if content.get('assessment'):
+        truth = assessment_matches(content, restricted, v.get('source_manifest') or {})
+        if truth and v['generation_mode']=='rule_template' and source_ready:
+            material = await b.resource_version(db, actor, v['source_version_id'], 'content.read')
+            truth = (content, restricted) == await offline_assessment(db, actor, material, ids, content['assessment'])
+    elif v['generation_mode']=='rule_template':
         expected=[('q1','已知 int a = 7, b = 3，表达式 a > b && b > 0 的值是否为 true？',(7>3 and 3>0)),('q2','已知 boolean enabled = false，表达式 !enabled || (5 < 2) 的值是否为 true？',((not False) or (5<2)))]
         truth=len(qs)==len(expected) and all(q['item_id']==item and q['prompt']==prompt and q['type']=='boolean' and keys.get(item) is value for q,(item,prompt,value) in zip(qs,expected))
     return {'schema':schema,'source_ready':source_ready,'scope':scope,'answer_consistency':objective_keys_valid(qs,keys),'rubric_bounds':all(q['maximum_score']>0 for q in qs),'boolean_truth_table':truth,'content_present':bool(content.get('body_text') or qs),'unique_question_ids':len({q['item_id'] for q in qs})==len(qs),'no_execution':True}
@@ -199,6 +245,15 @@ async def new_version(resource_id:UUID,request:Request,actor=Depends(require_act
         current=b.must(await b.one(db,'SELECT * FROM ea.resource_version WHERE resource_id=:id ORDER BY version DESC LIMIT 1',id=resource_id))
         b.matching(request,b.etag(current['version']))
         if data['expected_version']!=current['version']:fail('VERSION_CONFLICT',409)
+        if current['content'].get('assessment') or data['content'].get('assessment'):
+            original, edited = current['content'], data['content']
+            if (not assessment_matches(edited, data['restricted_content'], current['source_manifest'])
+                    or original['source_refs'] != edited['source_refs']
+                    or original['knowledge_point_ids'] != edited['knowledge_point_ids']
+                    or any(old.get(k) != new_q.get(k)
+                           for old,new_q in zip(original['questions'], edited['questions'])
+                           for k in ('item_id','knowledge_point_ids','source_locator','choices'))):
+                fail('INVALID_ASSESSMENT',422,'修改题型、题数、分值、选项或教材绑定时请重新组题')
         new=str(uuid4())
         await b.execute(db,"INSERT INTO ea.resource_version(id,org_id,course_id,resource_id,version,previous_version_id,source_version_id,policy_version_id,content,restricted_content,content_hash,processing_state,generation_mode,provenance,source_manifest,forced_review,created_by) VALUES(:id,:org,:course,:resource,:version,:previous,:source,:policy,CAST(:content AS jsonb),CAST(:restricted AS jsonb),:hash,'ready','teacher',:provenance,CAST(:manifest AS jsonb),true,:actor)",id=new,org=actor.org_id,course=course,resource=resource_id,version=current['version']+1,previous=current['id'],source=current['source_version_id'],policy=data['policy_version_id'],content=b.canonical(data['content']),restricted=b.canonical(data['restricted_content']),hash=b.digest({'content':data['content'],'restricted_content':data['restricted_content']}),provenance=current['provenance'],manifest=b.canonical(current['source_manifest']),actor=actor.principal_id)
         return {'resource_id':str(resource_id),'resource_version_id':new,'task_id':None}
@@ -214,6 +269,17 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
     if v['processing_state']!='ready' or v['archived_at']:fail('SOURCE_NOT_READY',409,'只能使用已就绪且未归档的资料')
     selected=await policy(db,actor,course_id,data['policy_version_id']);rules=b.policy_rules(selected)
     await concepts(db,actor,course_id,data['knowledge_point_ids'])
+    plan = data.get('assessment')
+    if plan:
+        if (v['kind'] not in ('source_text','lesson') or data.get('resource_kind','exercise') != 'exercise'
+                or data.get('run_mode','execute') != 'execute'
+                or data.get('difficulty',plan['difficulty']) != plan['difficulty']):
+            fail('INVALID_ASSESSMENT',422,'请选择教材或讲义，核对组题模式和难度')
+        try:
+            if len(assessment_modules()[0].slots(plan)) < len(data['knowledge_point_ids']):
+                raise ValueError('题数不能少于选定的知识点数')
+        except ValueError as exc:
+            fail('INVALID_ASSESSMENT',422,str(exc))
     engine = 'research_generator' if data['mode'] == 'course_generator' else data['mode']
     if data['mode'] == 'course_generator' and v['kind'] not in ('source_text', 'lesson'):
         fail('INVALID_SOURCE_TEXT',422,'请选择教材或课程讲义作为来源')
@@ -237,11 +303,17 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
     async def change():
         await current_policy(db,actor,course_id,data['policy_version_id'])
         b.matching(request,b.course_etag(c));task=str(uuid4());resource=str(uuid4());version=str(uuid4())
-        content={'title':'Java 布尔表达式判断练习','body_text':'固定 Java 布尔表达式规则模板；所选资料仅建立来源关联，未进行语义生成。请选择每个表达式的结果。','questions':[{'item_id':'q1','type':'boolean','prompt':'已知 int a = 7, b = 3，表达式 a > b && b > 0 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'},{'item_id':'q2','type':'boolean','prompt':'已知 boolean enabled = false，表达式 !enabled || (5 < 2) 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'}],'knowledge_point_ids':data['knowledge_point_ids'],'source_refs':[{'resource_version_id':str(v['id']),'locator':'课程资料','content_hash':v['content_hash']}]}
-        restricted={'answers':[{'item_id':'q1','value':True,'rationale':'两个比较均为 true，逻辑与为 true。'},{'item_id':'q2','value':True,'rationale':'!false 为 true，逻辑或的结果为 true。'}],'grading_notes':'仅对结构化布尔答案作确定性判分；不执行代码。'}
+        if plan:
+            content, restricted = await offline_assessment(db, actor, v, data['knowledge_point_ids'], plan)
+            await content_valid(db, actor, course_id, content, restricted)
+        else:
+            content={'title':'Java 布尔表达式判断练习','body_text':'固定 Java 布尔表达式规则模板；所选资料仅建立来源关联，未进行语义生成。请选择每个表达式的结果。','questions':[{'item_id':'q1','type':'boolean','prompt':'已知 int a = 7, b = 3，表达式 a > b && b > 0 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'},{'item_id':'q2','type':'boolean','prompt':'已知 boolean enabled = false，表达式 !enabled || (5 < 2) 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'}],'knowledge_point_ids':data['knowledge_point_ids'],'source_refs':[{'resource_version_id':str(v['id']),'locator':'课程资料','content_hash':v['content_hash']}]}
+            restricted={'answers':[{'item_id':'q1','value':True,'rationale':'两个比较均为 true，逻辑与为 true。'},{'item_id':'q2','value':True,'rationale':'!false 为 true，逻辑或的结果为 true。'}],'grading_notes':'仅对结构化布尔答案作确定性判分；不执行代码。'}
         await b.execute(db,"INSERT INTO ea.task_run(id,org_id,course_id,requested_by,operation,idempotency_key,input_hash,input_refs,result_refs,status,attempt_count,max_attempts,completed_at) VALUES(:id,:org,:course,:actor,'generate',:key,:hash,CAST(:input AS jsonb),CAST(:refs AS jsonb),'succeeded',1,1,now())",id=task,org=actor.org_id,course=course_id,actor=actor.principal_id,key=request.headers['idempotency-key'],hash=b.digest(data),input=b.canonical({'mode':'rule_template','source_version_id':str(v['id']),'policy_version_id':data['policy_version_id']}),refs=b.canonical({'resource_id':resource,'resource_version_id':version}))
         await b.execute(db,"INSERT INTO ea.resource(id,org_id,course_id,kind,title,owner_id) VALUES(:id,:org,:course,'exercise',:title,:actor)",id=resource,org=actor.org_id,course=course_id,title=content['title'],actor=actor.principal_id)
-        await b.execute(db,"INSERT INTO ea.resource_version(id,org_id,course_id,resource_id,version,source_version_id,generation_task_id,policy_version_id,content,restricted_content,content_hash,processing_state,generation_mode,provenance,source_manifest,forced_review,created_by) VALUES(:id,:org,:course,:resource,1,:source,:task,:policy,CAST(:content AS jsonb),CAST(:restricted AS jsonb),:hash,'ready','rule_template','demo',CAST(:manifest AS jsonb),:forced,:actor)",id=version,org=actor.org_id,course=course_id,resource=resource,source=v['id'],task=task,policy=data['policy_version_id'],content=b.canonical(content),restricted=b.canonical(restricted),hash=b.digest({'content':content,'restricted_content':restricted}),manifest=b.canonical({'rule_template':'java-boolean-v1','model_called':False}),forced=rules['require_human_review'] or not rules['allow_rule_auto_publish'],actor=actor.principal_id)
+        await b.execute(db,"INSERT INTO ea.resource_version(id,org_id,course_id,resource_id,version,source_version_id,generation_task_id,policy_version_id,content,restricted_content,content_hash,processing_state,generation_mode,provenance,source_manifest,forced_review,created_by) VALUES(:id,:org,:course,:resource,1,:source,:task,:policy,CAST(:content AS jsonb),CAST(:restricted AS jsonb),:hash,'ready','rule_template','demo',CAST(:manifest AS jsonb),:forced,:actor)",id=version,org=actor.org_id,course=course_id,resource=resource,source=v['id'],task=task,policy=data['policy_version_id'],content=b.canonical(content),restricted=b.canonical(restricted),hash=b.digest({'content':content,'restricted_content':restricted}),manifest=b.canonical(
+            {'rule_template':'java-assessment-v1','model_called':False,'assessment':plan}
+            if plan else {'rule_template':'java-boolean-v1','model_called':False}),forced=bool(plan) or rules['require_human_review'] or not rules['allow_rule_auto_publish'],actor=actor.principal_id)
         return {'task_id':task,'resource_id':resource,'resource_version_id':version}
     result=await b.write_once(db,actor,request,'generation.rule',data,course_id,change)
     return await read_task(UUID(result['task_id']),request,actor,db)
@@ -263,9 +335,12 @@ async def generate_research(course_id, request, actor, db, data, course, source,
     course_scope = data.get('mode') == 'course_generator'
     student_id = None if course_scope else f"v2-{actor.org_id}-{data['target_student_id']}"
     resource_kind = data.get('resource_kind', 'exercise')
-    difficulty = data.get('difficulty', 'standard')
+    plan = data.get('assessment')
+    difficulty = data.get('difficulty', (plan or {}).get('difficulty','standard'))
     course_options = {'scope': 'course', 'resource_kind': resource_kind, 'difficulty': difficulty} if course_scope else {}
     difficulty_label = {'foundation': '基础', 'standard': '标准', 'challenge': '挑战'}[difficulty] if course_scope else None
+    if plan:
+        course_options['assessment'] = plan
     mode = data['run_mode']
     operation = 'generation.' + mode
 
@@ -295,7 +370,7 @@ async def generate_research(course_id, request, actor, db, data, course, source,
                     source_text=source['content'].get('body_text',''), source_id=str(source['id']),
                     source_hash=source['content_hash'], source_kind='course_material' if course_scope else 'real_student',
                     course_id=str(course_id) if course_scope else None, resource_kind=resource_kind,
-                    difficulty_label=difficulty_label,
+                    difficulty_label=difficulty_label, assessment=plan,
                 )
             except CandidateError as exc:
                 fail(str(exc),422,'请选择受支持的 Java 知识点及有效的文本资料')

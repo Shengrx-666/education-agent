@@ -925,6 +925,7 @@ function Course({
                           <h3>{r.title || '课程资源'}</h3>
                           <p>
                             {label(r.kind)}
+                            {r.kind === 'exercise' && <> · 编号 {r.id.slice(0, 8)}</>}
                             {role === 'teacher' && (
                               <> · 第 {r.version} 版{r.forced_review && ' · 需要教师复核'}</>
                             )}
@@ -1147,6 +1148,22 @@ function SourceForm({
     </Panel>
   )
 }
+const questionTypes: Record<string, string> = {
+  single_choice: '单选题',
+  boolean: '判断题',
+  short_answer: '简答题',
+  code_text: '编程题',
+}
+const levels: Record<string, string> = { foundation: '基础', standard: '标准', challenge: '挑战' }
+
+function initialSections(exam: boolean) {
+  return Object.keys(questionTypes).map((type, i) => ({
+    type,
+    count: String(exam ? [4, 4, 2, 1][i] : 1),
+    points: String(exam ? [5, 5, 15, 30][i] : [2, 2, 6, 10][i]),
+  }))
+}
+
 function Generator({
   course: d,
   notify,
@@ -1171,18 +1188,36 @@ function Generator({
     [error, setError] = useState(''),
     [generationMode, setGenerationMode] = useState(executeCapability ? 'execute' : 'rule_template'),
     [resourceKind, setResourceKind] = useState('exercise'),
+    [layout, setLayout] = useState('default'),
+    [rows, setRows] = useState(() => initialSections(false)),
     [difficulty, setDifficulty] = useState('standard'),
     [confirmed, setConfirmed] = useState(false),
     [budgetLimit, setBudgetLimit] = useState(''),
     [maxCalls, setMaxCalls] = useState(8)
   const fixtureMode = generationMode === 'fixture'
   const executeMode = generationMode === 'execute'
+  const configured = !fixtureMode && (!executeMode || resourceKind === 'exercise') && layout !== 'default'
+  const offline = configured && !executeMode
+  const sections = rows.map(({ type, count, points }) => ({
+    type, count: Number(count), points: Number(points),
+  })).filter((row) => row.count > 0)
+  const count = sections.reduce((sum, row) => sum + row.count, 0)
+  const total = sections.reduce((sum, row) => sum + row.count * row.points, 0)
+  const kindLabel = layout === 'exam' ? '试卷' : '练习'
   const fixtureCapability = d.capabilities?.some((value: D) => value.key === 'generation_fixture')
   const eligibleTargets = (d.knowledge_points || []).filter(
-    (point: D) => executeMode ? executeCapability?.concept_codes?.includes(point.code) : point.code === 'java.condition'
+    (point: D) => executeMode ? executeCapability?.concept_codes?.includes(point.code)
+      : fixtureMode ? point.code === 'java.condition'
+        : !offline || ['java.boolean', 'java.condition'].includes(point.code)
   )
+  const targets = selected.filter((id) => eligibleTargets.some((point: D) => point.id === id))
+  const issue = !configured ? ''
+    : !targets.length ? '请至少选择一个目标知识点。'
+    : count > 20 ? '总题数不能超过 20 题。'
+    : count < targets.length ? '题数不能少于选中的知识点数。' : ''
   async function generate(e: React.FormEvent) {
     e.preventDefault()
+    if (issue) return
     setBusy(true)
     setError('')
     try {
@@ -1196,13 +1231,14 @@ function Generator({
             : { mode: 'rule_template' }),
           source_version_id: source,
           policy_version_id: d.policy_version_id,
-          knowledge_point_ids: selected,
-          requirement,
+          knowledge_point_ids: targets,
+          ...(configured ? { assessment: { kind: layout, difficulty, sections } } : {}),
+          requirement: offline ? '按所选教材、知识点与组题设置生成。' : requirement,
           budget_limit: executeMode ? Number(budgetLimit) : 0,
           max_attempts: 1,
         },
       })
-      notify(executeMode ? '已提交课程资源生成任务' : fixtureMode ? '合成候选已生成，请审核后发布' : '规则练习已生成，请检查后发布')
+      notify(executeMode ? '已提交课程资源生成任务' : fixtureMode ? '合成候选已生成，请审核后发布' : '规则' + (configured ? kindLabel : '练习') + '已生成，请检查后发布')
       if (task.result_refs?.resource_id)
         router.push(
           pathFor('teacher', `/resources/${task.result_refs.resource_id}`)
@@ -1217,10 +1253,13 @@ function Generator({
   return (
     <div className="edu-split">
       <Panel padded>
-        <form className="edu-form" onSubmit={generate}>
+        <form className="edu-form" onSubmit={generate}
+          onChange={(event) => {
+            if (event.target.name !== 'confirm_paid') setConfirmed(false)
+          }}>
           <h2>按课程资料备课</h2>
           <p className="edu-muted">
-            选择教材、知识点和教学目标，生成讲义或配套练习，审核后可发布给班级。
+            选择教材和目标知识点，生成练习、试卷或讲义，审核后可发布给班级。
           </p>
           {(fixtureCapability || executeCapability) && (
             <Field label="生成方式">
@@ -1240,13 +1279,26 @@ function Generator({
             </Field>
           )}
           {(fixtureMode || executeMode) && (
-            <>
               <Field label="资源类型">
                 <select className={INPUT} value={resourceKind} onChange={(e) => setResourceKind(e.target.value)}>
                   <option value="exercise">配套练习</option>
                   <option value="lesson">讲义与讲解例题</option>
                 </select>
               </Field>
+          )}
+          {!fixtureMode && (!executeMode || resourceKind === 'exercise') && (
+            <Field label="组题方式">
+              <select className={INPUT} value={layout} onChange={(e) => {
+                setLayout(e.target.value)
+                setRows(initialSections(e.target.value === 'exam'))
+              }}>
+                <option value="default">{executeMode ? '默认配套练习' : '固定练习（两道判断题）'}</option>
+                <option value="exercise">自定义练习</option>
+                <option value="exam">自定义试卷</option>
+              </select>
+            </Field>
+          )}
+          {(configured || fixtureMode || executeMode) && (
               <Field label="难度">
                 <select className={INPUT} value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>
                   <option value="foundation">基础</option>
@@ -1254,8 +1306,35 @@ function Generator({
                   <option value="challenge">挑战</option>
                 </select>
               </Field>
-            </>
           )}
+          {configured && (
+            <fieldset className="min-w-0">
+              <legend className="font-semibold mb-2">题型与分值</legend>
+              <p className="edu-small edu-muted mb-3">题数填 0 可排除该题型。总计最多 20 题，每题 1 至 100 整分。</p>
+              <div className="grid grid-cols-[auto_1fr_1fr_auto] items-center gap-lh-inline text-lh-ui tabular-nums">
+                <span>题型</span><span>题数</span><span>每题分值</span><span>小计</span>
+                {rows.map((row) => (
+                  <React.Fragment key={row.type}>
+                    <span>{questionTypes[row.type]}</span>
+                    {(['count', 'points'] as const).map((field) => (
+                      <input key={field} className={INPUT + ' min-w-0'} type="number" required
+                        aria-label={questionTypes[row.type] + (field === 'count' ? '题数' : '每题分值')}
+                        min={field === 'count' ? 0 : 1} max={field === 'count' ? 20 : 100}
+                        disabled={field === 'points' && !Number(row.count)}
+                        value={row[field]} onChange={(e) => {
+                          const value = e.target.value
+                          setRows(rows.map((r) => r.type === row.type ? { ...r, [field]: value } : r))
+                        }} />
+                    ))}
+                    <span className="text-end">{Number(row.count) * Number(row.points)}</span>
+                  </React.Fragment>
+                ))}
+              </div>
+              <output className="block text-end font-semibold mt-3">{count} 题 · 共 {total} 分</output>
+              {issue && <Notice error>{issue}</Notice>}
+            </fieldset>
+          )}
+          {offline && <Notice>请选择 Java 条件与逻辑课程教材。离线组题仅支持布尔表达式与条件分支。</Notice>}
           <Field label="来源资料">
             <select
               className={INPUT}
@@ -1274,7 +1353,7 @@ function Generator({
           <fieldset>
             <legend className="edu-small font-semibold mb-2">目标知识点</legend>
             <div className="edu-stack">
-              {((fixtureMode || executeMode) ? eligibleTargets : d.knowledge_points)?.map((k: D) => (
+              {eligibleTargets.map((k: D) => (
                 <label key={k.id} className="edu-inline">
                   <input
                     type="checkbox"
@@ -1293,7 +1372,7 @@ function Generator({
               ))}
             </div>
           </fieldset>
-          <Field label="教学目标与要求">
+          {!offline && <Field label="教学目标与要求">
             <textarea
               className={TEXTAREA}
               value={requirement}
@@ -1301,7 +1380,7 @@ function Generator({
               onChange={(e) => setRequirement(e.target.value)}
               required
             />
-          </Field>
+          </Field>}
           {executeMode && (
             <>
               <Field label="课程审批额度">
@@ -1314,7 +1393,7 @@ function Generator({
                   onChange={(e) => { setMaxCalls(Number(e.target.value)); setConfirmed(false) }} />
               </Field>
               <label className="edu-inline">
-                <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} required />
+                <input type="checkbox" name="confirm_paid" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} required />
                 我确认本次备课会发送所选资料和教学要求给模型，供应商可能计费。
               </label>
             </>
@@ -1325,10 +1404,10 @@ function Generator({
               variant="primary"
               type="submit"
               loading={busy}
-              disabled={!source || !selected.length || (fixtureMode && selected.length !== 1) ||
+              disabled={!source || !targets.length || !!issue || (fixtureMode && targets.length !== 1) ||
                 (executeMode && (!confirmed || !budgetLimit))}
             >
-              {executeMode ? '提交课程资源生成任务' : fixtureMode ? '生成合成候选' : '生成规则练习'}
+              {configured ? (executeMode ? '提交模型生成' : '离线生成') + kindLabel : executeMode ? '提交课程资源生成任务' : fixtureMode ? '生成合成候选' : '生成规则练习'}
             </Button>
           </div>
         </form>
@@ -1338,9 +1417,9 @@ function Generator({
           <ListChecks size={25} />
           <h3>本次生成方式</h3>
         </div>
-        <p>{executeMode ? '按教材和教学目标生成' : fixtureMode ? '固定响应的课程样例' : '固定 Java 判断题模板'}</p>
+        <p>{configured ? (executeMode ? '模型生成' : '离线模板') + ' · ' + levels[difficulty] + kindLabel : executeMode ? '按教材和教学目标生成' : fixtureMode ? '固定响应的课程样例' : '固定 Java 判断题模板'}</p>
         <p className="edu-small edu-muted">
-          {executeMode || fixtureMode ? '讲义发布后可阅读。练习发布并布置后，推荐系统可按画像匹配给学生。' : '规则模板生成两道布尔判断题。'}
+          {configured ? '发布前请逐题核对教材出处、答案和分值。试卷按作业布置，简答题和编程题由教师批阅，平台不运行代码。' : executeMode || fixtureMode ? '讲义发布后可阅读。练习发布并布置后，推荐系统可按画像匹配给学生。' : '规则模板生成两道布尔判断题。'}
         </p>
         <Notice>
           {executeCapability || fixtureCapability
@@ -1354,17 +1433,29 @@ function Generator({
 
 function Questions({
   content,
+  teacherPoints,
   answers,
   onChange,
   readOnly = false,
 }: {
   content: D
+  teacherPoints?: D[]
   answers?: D[]
   onChange?: (id: string, value: any) => void
   readOnly?: boolean
 }) {
   return (
     <div className="edu-stack">
+      {content?.assessment && (
+        <div className="edu-inline">
+          <StatusPill status="neutral">
+            {levels[content.assessment.difficulty]}{content.assessment.kind === 'exam' ? '试卷' : '练习'}
+          </StatusPill>
+          {content.assessment.sections.map((row: D) => (
+            <span key={row.type} className="edu-small">{questionTypes[row.type]} {row.count} × {row.points} 分</span>
+          ))}
+        </div>
+      )}
       {content?.body_text && (
         <Panel padded>
           <p className="edu-content">{content.body_text}</p>
@@ -1375,10 +1466,20 @@ function Questions({
         return (
           <Panel className="edu-question" key={q.item_id}>
             <div className="edu-inline justify-between">
-              <h3>题目 {i + 1}</h3>
+              <h3>{i + 1}. {questionTypes[q.type] || '题目'}</h3>
               <span className="edu-small edu-muted">{q.maximum_score} 分</span>
             </div>
             <p className="edu-content my-4">{q.prompt}</p>
+            {(!onChange || readOnly) && q.choices?.map((c: D) => (
+              <p className="edu-content mb-2" key={c.key}>{c.key}. {c.label}</p>
+            ))}
+            {teacherPoints && q.source_locator && (
+              <div className="edu-small edu-muted">
+                <p>知识点：{q.knowledge_point_ids?.map((id: string) =>
+                  teacherPoints.find((point) => point.id === id)?.label || id).join('、')}</p>
+                <p className="edu-content">教材出处：{q.source_locator}</p>
+              </div>
+            )}
             {onChange && !readOnly ? (
               q.type === 'boolean' ? (
                 <div className="edu-choices">
@@ -1397,20 +1498,22 @@ function Questions({
               ) : q.type === 'single_choice' ? (
                 <div className="edu-choices">
                   {q.choices?.map((c: D) => (
-                    <label className="edu-choice" key={c.id || c.value}>
+                    <label className="edu-choice" key={c.key}>
                       <input
                         type="radio"
                         name={q.item_id}
-                        checked={value === (c.id || c.value)}
-                        onChange={() => onChange(q.item_id, c.id || c.value)}
+                        checked={value === c.key}
+                        onChange={() => onChange(q.item_id, c.key)}
                       />
-                      {c.text || c.label}
+                      {c.key}. {c.label}
                     </label>
                   ))}
                 </div>
               ) : (
                 <textarea
-                  className={TEXTAREA + ' font-mono'}
+                  className={q.type === 'code_text' ? TEXTAREA + ' font-mono' : TEXTAREA}
+                  aria-label={`第 ${i + 1} 题作答`}
+                  maxLength={20000}
                   rows={q.type === 'code_text' ? 9 : 4}
                   value={value ?? ''}
                   onChange={(e) => onChange(q.item_id, e.target.value)}
@@ -1424,7 +1527,7 @@ function Questions({
             ) : (
               answers && (
                 <div className="edu-notice">
-                  <span>
+                  <span className="edu-content">
                     作答：
                     {value === true
                       ? 'true'
@@ -1527,9 +1630,10 @@ function Resource({
                 </span>
               )}
               <span>{label(d.version.provenance)}</span>
+              {d.kind === 'exercise' && <span>编号 {d.version.id.slice(0, 8)}</span>}
             </div>
             <div className="edu-split">
-              <Questions content={d.content} />
+              <Questions content={d.content} teacherPoints={role === 'teacher' ? course.data?.knowledge_points || [] : undefined} />
               <div className="edu-stack">
                 {role === 'teacher' && d.source_materials?.length > 0 && (
                   <Panel padded className="edu-stack">
@@ -1691,7 +1795,7 @@ function Resource({
                         d.restricted_content.answers ||
                         []
                       ).map((a: D, i: number) => (
-                        <p key={i} className="edu-small">
+                        <p key={i} className="edu-small edu-content">
                           {a.item_id}：{String(a.value ?? a.answer)}{' '}
                           {a.rationale || a.explanation}
                         </p>
@@ -1753,7 +1857,7 @@ function BindingForm({
   notify: (s: string) => void
 }) {
   const router = useRouter(),
-    [title, setTitle] = useState(r.title),
+    [title, setTitle] = useState(r.content.assessment ? `${r.title} · ${r.version.id.slice(0, 8)}` : r.title),
     [due, setDue] = useState(
       new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 16)
     ),
@@ -1778,7 +1882,7 @@ function BindingForm({
         body: {
           assignment_id: null,
           title,
-          description: '请独立完成练习，提交后查看反馈。',
+          description: r.content.assessment?.kind === 'exam' ? '请独立完成试卷，提交后查看反馈。' : '请独立完成练习，提交后查看反馈。',
           resource_version_id: r.version.id,
           rubric_version_id: null,
           new_rubric: {
@@ -1809,7 +1913,7 @@ function BindingForm({
   return (
     <Panel padded>
       <form className="edu-form" onSubmit={submit}>
-        <h2>将此版本布置为作业</h2>
+        <h2>{r.content.assessment?.kind === 'exam' ? '将试卷布置为作业' : '将此版本布置为作业'}</h2>
         <p className="edu-small edu-muted">
           题目和评分规则将在布置时冻结。班级：
           {c.classes?.find((x: D) => x.id === p.usergroup_id)?.name ||
@@ -2140,6 +2244,11 @@ function Attempt({ id, notify }: { id: string; notify: (s: string) => void }) {
         >
           <div className="edu-inline">
             <Tag value={d.status} />
+            {d.question_content?.assessment && (
+              <span className="edu-small" aria-live="polite">
+                已答 {answers.filter((a) => String(a.value ?? '').trim()).length} / {d.question_content.questions.length} 题
+              </span>
+            )}
             <StatusPill status={dirty ? 'warning' : 'neutral'}>
               {dirty ? '有未保存内容' : '已保存'}
             </StatusPill>

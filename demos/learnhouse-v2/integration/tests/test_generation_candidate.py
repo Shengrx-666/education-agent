@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 INTEGRATION = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(INTEGRATION), str(INTEGRATION.parents[1])]
+sys.path[:0] = [str(INTEGRATION), str(INTEGRATION.parents[2])]
 
 from generation_candidate import CandidateError, _FixtureResponses, run_fixture_candidate, build_real_snapshot, run_real_candidate
 
@@ -107,7 +107,11 @@ class GenerationCandidateTests(unittest.TestCase):
     def test_course_exercise_with_no_student_uses_the_cli_and_review(self):
         self.check_execution("exercise")
 
-    def check_execution(self, course_kind=None):
+    def test_course_assessment_with_revision(self):
+        self.check_execution("exercise", dict(kind="exam", difficulty="foundation", sections=[
+            dict(type="boolean", count=1, points=20), dict(type="code_text", count=1, points=80)]))
+
+    def check_execution(self, course_kind=None, assessment=None):
         import generate_question
         from generation.workflow import DIMENSIONS
 
@@ -116,7 +120,7 @@ class GenerationCandidateTests(unittest.TestCase):
                                        source_text="课程材料包含边界判断", source_id="source-v1",
                                        source_hash="source-sha", source_kind="course_material" if course_kind else "real_student",
                                        course_id="course" if course_kind else None, resource_kind=course_kind or "exercise",
-                                       difficulty_label="基础" if course_kind else None)
+                                       difficulty_label="基础" if course_kind else None, assessment=assessment)
         config = self.storage / "mock.env"
         config.write_text("ZZZ_API_KEY=FAKE\nZZZ_BASE_URL=https://offline.invalid\nZZZ_MODEL=offline-model\n"
                           "ZZZ_MAX_CALLS=1\nZZZ_GENERATION_MAX_CALLS=8\n")
@@ -131,6 +135,12 @@ class GenerationCandidateTests(unittest.TestCase):
             prompts.append(messages[0]["content"])
             stage = "review_question" if job["candidate"] is not None else "generate_question"
             output = responses.complete_validated(stage, messages, lambda _: None)
+            if assessment and stage == "generate_question":
+                self.assertEqual(job["request"]["assessment"], assessment)
+                fields = dict(concept="java.condition", quote="边界判断", rationale="阈值处成立")
+                output = dict(outcome="question", items=[
+                    dict(type="boolean", prompt="0 <= 0 是否成立？", answer=True, **fields),
+                    dict(type="code_text", prompt=output["statement"] + output["samples"][0]["output"], answer=output["reference_code"], **fields)])
             self.assertTrue(payload["stream"])
             serialized = json.dumps(output)
             if stage == "generate_question":
@@ -173,7 +183,11 @@ class GenerationCandidateTests(unittest.TestCase):
                 self.assertFalse({"student_id", "profile", "evidence", "question_usage"} & request.keys())
                 self.assertIn("教学难度：基础", request["requirements"])
             final = candidate.versions[-1]
-            if course_kind == "lesson":
+            if assessment:
+                self.assertEqual(final.content["assessment"], assessment)
+                self.assertEqual([q["maximum_score"] for q in final.content["questions"]], [20,80])
+                self.assertNotIn("public class Main", json.dumps(final.content))
+            elif course_kind == "lesson":
                 self.assertIn("样例解析", final.content["body_text"])
                 self.assertEqual((final.content["questions"], final.restricted["answers"]), ([], []))
             else:

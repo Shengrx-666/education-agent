@@ -10,6 +10,7 @@ from pathlib import Path
 from profiling.run_store import RunStore, atomic_json, fingerprint, stamp
 from recommendation.context import build_generation_request
 from recommendation.comparison import validate_decision, review_relations, relation_handoff
+from generation.assessment import slots, validate_items
 from generation.skills import validate_skill_selection
 
 PROMPT_VERSION = 'java-generation-v3-no-repeat'
@@ -45,6 +46,11 @@ def validate_request(req):
     ids = req.get('target_concept_ids')
     if not isinstance(ids, list) or not ids or any(not _text(x) for x in ids) or len(set(ids)) != len(ids):
         raise ValueError('Explicit target concepts required')
+    if "assessment" in req:
+        if not req.get("course_id") or req.get("resource_kind") != "exercise" or not req.get("requirements"):
+            raise ValueError("Course material required for assessment")
+        if len(slots(req["assessment"])) < len(ids):
+            raise ValueError("题数不能少于选定的知识点数")
     if not set(ids) <= set(req.get('allowed_concept_ids', [])):
         raise ValueError('Targets outside teacher scope')
     if req.get('target_source') not in ('model_direct', 'explicit_selection'):
@@ -88,6 +94,14 @@ def validate_question(req, value):
     if value.get('outcome') == 'needs_split':
         if set(value) != {'outcome', 'reason'} or not _text(value['reason']):
             raise ValueError('Split request requires reason only')
+        return
+    if "assessment" in req:
+        if set(value) != {"outcome", "items"} or value["outcome"] != "question":
+            raise ValueError("Expected complete assessment")
+        text = req["requirements"][-1].partition("\n")[2]
+        validate_items(req["assessment"], value["items"], req["target_concept_ids"], text)
+        if {i["concept"] for i in value["items"]} != set(req["target_concept_ids"]):
+            raise ValueError("Missing requested knowledge point")
         return
     expected = set(QUESTION_SCHEMA)
     if req.get('resource_kind') == 'lesson':
@@ -141,7 +155,13 @@ def model_input(req, *, q=None, feedback=None, skill_selection=None):
 若提供question_usage，结合其中已生成题、收到的作答与运行观测检查重复；只能依据实际提供的历史内容，不得声称已排除未提供历史中的重复。
 生成不等于已交付，未收到作答不等于不会；测试结果和题目标签均不能直接推出学生掌握。
 '''
-    if q is None:
+    if req.get("assessment") and q is None:
+        rules += """按 assessment.kind 生成一份完整练习或试卷。严格按 sections 顺序和每组 count 展开，每题与 points 和 difficulty 相称。不要输出分值。
+只返回 {"outcome":"question","items":[{"type":"题型","prompt":"完整题面","concept":"目标代码","quote":"教材连续原文","answer":"答案","rationale":"推导与评分要点"}]}。
+每题从 requirements 最后一条的教材正文逐字摘取相关依据（1至160字符），逐题选择一个 target_concept_ids 中的代码，整份覆盖所有指定知识点。各题考法不同。
+single_choice 另加 choices 数组，每项 {"key":"A","label":"选项文本"}，四项且只有一个正确，answer 为正确选项键。
+其他题不含 choices。boolean 的 answer 为 JSON 布尔值；short_answer 用文字；code_text 题面写清输入输出、约束和样例，答案为完整 Java Main 程序，仅用标准输入输出。不得在题面泄露答案。修订时输出完整题组。"""
+    elif q is None:
         rules += '生成一道题，在reason中简要规划。覆盖本轮目标，不能生硬拼接。若需拆成多题，只返回{"outcome":"needs_split","reason":"具体原因"}。\n'
         rules += 'reason简要说明新题相对最相关已提供历史题的实质变化；不得虚构比较对象，也不得把改名或改数值当成差异。修订当前候选不算另发一题，但修订版仍必须满足不重复历史题的要求。\n'
         schema = deepcopy(QUESTION_SCHEMA)
@@ -157,6 +177,8 @@ def model_input(req, *, q=None, feedback=None, skill_selection=None):
 在student_fit中对照已提供的历史题检查原题或近重复；发现重复时student_fit应判为fail，引用对应record_id或question_id及相同的任务、参数关系、推理结构或样例，要求在保留目标的前提下重新设计。不能因新标题、表面情境变化或复习理由而放行，也不能仅因同知识点或同基础算法就判重复；历史正文不足以比较时说明这一局限。
 correctness仅静态审阅，不能声称编译运行已通过；程序另记执行状态。重新推导关键样例，寻找反例。不要仅复述参考答案。
 输出格式：{"question_sha256":"给定哈希","checks":[{"dimension":"维度ID","status":"pass|fail|uncertain|not_applicable","reason":"依据或修订建议","location":"具体位置"}]}。六个维度各一次。'''
+    if req.get("assessment") and q is not None:
+        rules += "逐题核对教材原文、知识点、答案、题型、数量、分值与难度。按整份题组汇总六项，任何一题错误均须在对应维度标为 fail 并注明题号。"
     if q is None and skill_selection is not None:
         validate_skill_selection(skill_selection, req['target_concept_ids'])
         if skill_selection['text']:

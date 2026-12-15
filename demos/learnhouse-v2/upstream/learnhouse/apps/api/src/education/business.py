@@ -30,7 +30,11 @@ BINDING_TITLE_SQL = """CASE WHEN ab.rules_snapshot->>'title' ~ '^验收演示 .+
 
 def visible_content(content, actor):
     if actor.role == 'student' and content:
-        return {**content, 'source_refs': []}
+        visible = {**content, 'source_refs': []}
+        if 'questions' in content:
+            visible['questions'] = [{k:v for k,v in q.items() if k != 'source_locator'}
+                                    for q in content['questions']]
+        return visible
     return content
 
 

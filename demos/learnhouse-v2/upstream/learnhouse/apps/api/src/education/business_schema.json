@@ -647,6 +647,11 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          "source_locator": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
           }
         },
         "required": [
@@ -685,6 +690,9 @@
             "items": {
               "$ref": "#/components/schemas/SourceRef"
             }
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/AssessmentPlan"
           }
         },
         "required": [
@@ -5386,6 +5394,9 @@
               "challenge"
             ],
             "default": "standard"
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/AssessmentPlan"
           }
         },
         "required": [
@@ -5515,6 +5526,9 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 10
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/AssessmentPlan"
           }
         },
         "required": [
@@ -5526,7 +5540,7 @@
           "budget_limit",
           "max_attempts"
         ],
-        "description": "固定Java布尔表达式判断题模板；无target_student_id、max_calls或付费授权字段，不虚构学生、不调用模型、不执行学生代码。"
+        "description": "不调用模型。提供 assessment 时根据指定教材组题，否则沿用固定判断题模板。"
       },
       "SharedNoteView": {
         "type": "object",
@@ -5573,6 +5587,67 @@
           }
         },
         "description": "学生明确teacher_read分享的note正文；不需要profile_use、不需要先生成evidence_event或profile_version。仅读授权的笔记/片段副本，不扩展到其他私人笔记。"
+      },
+      "AssessmentPlan": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "exercise",
+              "exam"
+            ]
+          },
+          "difficulty": {
+            "type": "string",
+            "enum": [
+              "foundation",
+              "standard",
+              "challenge"
+            ]
+          },
+          "sections": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "single_choice",
+                    "boolean",
+                    "short_answer",
+                    "code_text"
+                  ]
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 20
+                },
+                "points": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "type",
+                "count",
+                "points"
+              ]
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "difficulty",
+          "sections"
+        ]
       }
     }
   }

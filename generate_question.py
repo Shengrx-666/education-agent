@@ -25,6 +25,7 @@ def main():
     parser.add_argument('--resource-kind', choices=('exercise', 'lesson'), default='exercise')
     parser.add_argument('--scope', nargs='+')
     parser.add_argument('--targets', nargs='+')
+    parser.add_argument('--assessment', type=json.loads, help='Course assessment plan as JSON')
     parser.add_argument('--requirement', action='append', default=[])
     skill_options = parser.add_mutually_exclusive_group()
     skill_options.add_argument('--skill-profile', choices=[v['value'] for v in profile_options()],
@@ -73,6 +74,10 @@ def main():
         ctx = prepare_context(catalog, student_id=args.student, allowed_concept_ids=args.scope,
             goal_concept_ids=args.targets, requirements=args.requirement, profile=profile, usage_history=history)
         req = build_generation_request(ctx, selected_concept_ids=args.targets, reason='教师直接指定目标与要求')
+    if args.assessment is not None:
+        if not args.course_id:
+            parser.error('Assessment requires course scope')
+        req['assessment'] = args.assessment
     validate_request(req)
     skills = load_skill_selection(req['target_concept_ids'],
         profile=args.skill_profile or DEFAULT_SKILL_PROFILE, library_path=args.skill_library)

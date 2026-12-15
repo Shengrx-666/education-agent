@@ -110,9 +110,12 @@ class Snapshot:
     records: tuple[dict, ...] = ()
     course_id: Optional[str] = None
     resource_kind: str = "exercise"
+    assessment: Optional[dict] = None
 
     def identity_fields(self):
         fields = asdict(self)
+        if self.assessment is None:
+            del fields["assessment"]
         if self.course_id is None:
             del fields["course_id"], fields["resource_kind"]
         return fields
@@ -219,6 +222,9 @@ class ResearchAdapter:
         _require(type(job.epoch) is int and type(job.expected_version) is int
                  and job.epoch >= 0 and job.expected_version >= 0, "INVALID_CONTEXT_VERSION")
         _require(operation in principal.operations, "OUTSIDE_TRUSTED_SCOPE")
+        if snapshot.assessment is not None:
+            _require(snapshot.course_id is not None and snapshot.resource_kind == "exercise"
+                     and snapshot.source_kind == "course_material", "OUTSIDE_TRUSTED_SCOPE")
         if snapshot.course_id is not None:
             _require(operation == "generate" and snapshot.course_id == principal.course_id
                      and snapshot.student_id is None and not principal.subject_ids
@@ -329,6 +335,8 @@ class ResearchAdapter:
         if operation in ("generate", "recommend"):
             if snapshot.course_id is not None:
                 argv += ["--course-id", snapshot.course_id, "--resource-kind", snapshot.resource_kind]
+                if snapshot.assessment is not None:
+                    argv += ["--assessment", json.dumps(snapshot.assessment, separators=(",", ":"))]
             else:
                 argv += ["--student", snapshot.student_id]
             argv += ["--scope", *snapshot.allowed_concept_ids]

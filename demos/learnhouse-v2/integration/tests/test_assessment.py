@@ -1,0 +1,45 @@
+import unittest
+import sys
+from pathlib import Path
+from copy import deepcopy
+
+root = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(root), str(root.parents[2])]
+from generation.assessment import slots, project
+from generation.workflow import validate_question, model_input
+
+
+class AssessmentTests(unittest.TestCase):
+    def setUp(self):
+        self.plan = dict(kind="exam", difficulty="standard", sections=[
+            dict(type=t, count=1, points=p) for t,p in zip(
+                ("single_choice","boolean","short_answer","code_text"), (10,10,30,50))])
+        self.items = [dict(type=t, prompt="问题"+str(i), answer=v, rationale="说明",
+                           quote="布尔表达式", concept="java.boolean")
+                      for i,(t,v) in enumerate(zip([s["type"] for s in self.plan["sections"]],
+                                                  ["B",False,"简答","Java"]))]
+        self.items[0]["choices"] = [dict(key=k,label=k) for k in "AB"]
+        self.req = dict(assessment=self.plan, target_concept_ids=["java.boolean"],
+                        requirements=["教材版本\n布尔表达式"],course_id="1",resource_kind="exercise")
+        self.q = dict(outcome="question", items=self.items)
+
+    def test_projection(self):
+        validate_question(self.req, self.q)
+        content, restricted = project(self.plan, self.items, {"java.boolean":"id"}, "布尔表达式", "src", "hash")
+        self.assertEqual(sum(x["maximum_score"] for x in content["questions"]),100)
+        self.assertTrue(all(x["source_locator"] and x["knowledge_point_ids"]==["id"] for x in content["questions"]))
+        self.assertFalse(restricted["answers"][1]["value"])
+        self.assertNotIn("rationale",str(content))
+        self.assertIn("single_choice",str(model_input(self.req)))
+
+    def test_reject_mismatch(self):
+        for change in (dict(answer="C"),dict(quote="其他章节"),dict(concept="java.condition"),
+                       dict(choices=[]),dict(type="boolean"),dict(prompt="问题1")):
+            q=deepcopy(self.q)
+            q["items"][0].update(change)
+            with self.assertRaises(ValueError):
+                validate_question(self.req,q)
+        for count in (True,0,21,1.5):
+            self.plan["sections"][0]["count"]=count
+            with self.assertRaises(ValueError):
+                slots(self.plan)
