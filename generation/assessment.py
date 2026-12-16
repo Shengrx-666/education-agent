@@ -23,6 +23,19 @@ def slots(plan):
     return result
 
 
+def source_quote(quote, text):
+    """Return the exact source span without modifying the model's signed draft."""
+    if not quote.strip(" \t\r\n。；") or len(quote) > 160:
+        raise ValueError("教材摘录长度不合要求")
+    if quote in text:
+        return quote
+    if quote[-1] in "。；" and quote[:-1].strip():
+        alternate = quote[:-1] + ("；" if quote[-1] == "。" else "。")
+        if alternate in text:
+            return alternate
+    raise ValueError("教材原文无法核对")
+
+
 def validate_items(plan, items, targets, text):
     expected = slots(plan)
     if not isinstance(items, list) or len(items) != len(expected):
@@ -41,8 +54,9 @@ def validate_items(plan, items, targets, text):
         if prompt in prompts:
             raise ValueError("题目重复")
         prompts.add(prompt)
-        if item["concept"] not in targets or item["quote"] not in text or len(item["quote"]) > 160:
-            raise ValueError("知识点或教材原文无法核对")
+        if item["concept"] not in targets:
+            raise ValueError("知识点无法核对")
+        source_quote(item["quote"], text)
         answer = item["answer"]
         if kind == "boolean":
             if type(answer) is not bool:
@@ -65,9 +79,10 @@ def project(plan, items, targets, text, source_id, source_hash):
     questions, answers = [], []
     for number, (item, (kind, points)) in enumerate(zip(items, slots(plan)), 1):
         key = f"q{number}"
-        start = text.index(item["quote"])
-        end = start + len(item["quote"])
-        locator = f"正文第 {start+1}–{end} 字符 · {item['quote']}"
+        quote = source_quote(item["quote"], text)
+        start = text.index(quote)
+        end = start + len(quote)
+        locator = f"正文第 {start+1}–{end} 字符 · {quote}"
         questions.append(dict(item_id=key, type=kind, prompt=item["prompt"], maximum_score=points,
                               language="java" if kind == "code_text" else "plain_text",
                               knowledge_point_ids=[targets[item["concept"]]], source_locator=locator,

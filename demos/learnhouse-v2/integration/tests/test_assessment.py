@@ -30,7 +30,23 @@ class AssessmentTests(unittest.TestCase):
         self.assertTrue(all(x["source_locator"] and x["knowledge_point_ids"]==["id"] for x in content["questions"]))
         self.assertFalse(restricted["answers"][1]["value"])
         self.assertNotIn("rationale",str(content))
-        self.assertIn("single_choice",str(model_input(self.req)))
+        system = model_input(self.req)[0]["content"]
+        self.assertIn("第1题 single_choice", system)
+        self.assertIn('"choices":', system)
+        self.assertIn("第4题 code_text", system)
+        self.assertNotIn("第1题 single_choice", model_input(self.req, q=self.q)[0]["content"])
+
+    def test_quote_resolves_only_final_chinese_punctuation(self):
+        material = "两个条件都为真时结果为真；下一句。"
+        for item in self.items:
+            item["quote"] = "两个条件都为真时结果为真。"
+        content, _ = project(self.plan, self.items, {"java.boolean":"id"}, material, "src", "hash")
+        self.assertTrue(content["questions"][0]["source_locator"].endswith("为真；"))
+        self.assertTrue(self.items[0]["quote"].endswith("。"))
+        for quote in ("两个条件都为假时结果为真。", "。", "两个条件都为真时结果。"):
+            self.items[0]["quote"] = quote
+            with self.assertRaises(ValueError):
+                project(self.plan, self.items, {"java.boolean":"id"}, material, "src", "hash")
 
     def test_reject_mismatch(self):
         for change in (dict(answer="C"),dict(quote="其他章节"),dict(concept="java.condition"),

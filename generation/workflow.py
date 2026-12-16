@@ -159,8 +159,13 @@ def model_input(req, *, q=None, feedback=None, skill_selection=None):
         rules += """按 assessment.kind 生成一份完整练习或试卷。严格按 sections 顺序和每组 count 展开，每题与 points 和 difficulty 相称。不要输出分值。
 只返回 {"outcome":"question","items":[{"type":"题型","prompt":"完整题面","concept":"目标代码","quote":"教材连续原文","answer":"答案","rationale":"推导与评分要点"}]}。
 每题从 requirements 最后一条的教材正文逐字摘取相关依据（1至160字符），逐题选择一个 target_concept_ids 中的代码，整份覆盖所有指定知识点。各题考法不同。
-single_choice 另加 choices 数组，每项 {"key":"A","label":"选项文本"}，四项且只有一个正确，answer 为正确选项键。
+quote 优先截取不含末尾标点的连续短句，不改写正文。每一题均须独立提供 concept、quote 和 rationale。
+每道 single_choice（包括第1题和代码输出题）都必须包含 "choices":[{"key":"A","label":"选项一"},{"key":"B","label":"选项二"},{"key":"C","label":"选项三"},{"key":"D","label":"选项四"}]。填入具体选项，只有一个正确，核对 answer 的选项键与解析一致。
 其他题不含 choices。boolean 的 answer 为 JSON 布尔值；short_answer 用文字；code_text 题面写清输入输出、约束和样例，答案为完整 Java Main 程序，仅用标准输入输出。不得在题面泄露答案。修订时输出完整题组。"""
+        rules += "\n逐题核对以下顺序及字段，勿输出清单本身："
+        for i, (kind, points) in enumerate(slots(req["assessment"]), 1):
+            extra = "，必须含 choices" if kind == "single_choice" else ""
+            rules += f"\n第{i}题 {kind}（{points}分）{extra}"
     elif q is None:
         rules += '生成一道题，在reason中简要规划。覆盖本轮目标，不能生硬拼接。若需拆成多题，只返回{"outcome":"needs_split","reason":"具体原因"}。\n'
         rules += 'reason简要说明新题相对最相关已提供历史题的实质变化；不得虚构比较对象，也不得把改名或改数值当成差异。修订当前候选不算另发一题，但修订版仍必须满足不重复历史题的要求。\n'
