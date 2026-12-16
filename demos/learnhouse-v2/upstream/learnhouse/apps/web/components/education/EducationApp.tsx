@@ -1623,7 +1623,7 @@ function Resource({
               {role === 'teacher' && (
                 <span>
                   {d.version.generation_mode === 'rule_template'
-                    ? '规则模板'
+                    ? '离线组题'
                     : d.version.generation_mode === 'research_generator'
                       ? '研究生成候选'
                       : '课程资料'}

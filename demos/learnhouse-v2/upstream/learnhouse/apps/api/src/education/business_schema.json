@@ -5493,6 +5493,9 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "saved_assessment": {
+            "const": "luna-20261216"
+          },
           "source_version_id": {
             "type": "string",
             "format": "uuid"

@@ -116,7 +116,7 @@ def assessment_modules():
     return assessment, build_templates
 
 
-async def offline_assessment(db, actor, source, ids, plan):
+async def offline_assessment(db, actor, source, ids, plan, saved=False):
     assessment, build_templates = assessment_modules()
     targets = {}
     for item in ids:
@@ -128,6 +128,9 @@ async def offline_assessment(db, actor, source, ids, plan):
         fail('INVALID_KNOWLEDGE_POINTS',422,'请选择知识点的单一版本')
     text = source['content'].get('body_text', '')
     try:
+        if saved:
+            from saved_assessment import build_saved
+            return build_saved(plan, targets, text, str(source['id']), source['content_hash'])
         items = build_templates(plan, targets, text)
         return assessment.project(plan, items, targets, text, str(source['id']), source['content_hash'])
     except ValueError as exc:
@@ -161,7 +164,8 @@ async def deterministic_checks(db,actor,v):
         truth = assessment_matches(content, restricted, v.get('source_manifest') or {})
         if truth and v['generation_mode']=='rule_template' and source_ready:
             material = await b.resource_version(db, actor, v['source_version_id'], 'content.read')
-            truth = (content, restricted) == await offline_assessment(db, actor, material, ids, content['assessment'])
+            truth = (content, restricted) == await offline_assessment(
+                db, actor, material, ids, content['assessment'], v['source_manifest'].get('saved_assessment'))
     elif v['generation_mode']=='rule_template':
         expected=[('q1','已知 int a = 7, b = 3，表达式 a > b && b > 0 的值是否为 true？',(7>3 and 3>0)),('q2','已知 boolean enabled = false，表达式 !enabled || (5 < 2) 的值是否为 true？',((not False) or (5<2)))]
         truth=len(qs)==len(expected) and all(q['item_id']==item and q['prompt']==prompt and q['type']=='boolean' and keys.get(item) is value for q,(item,prompt,value) in zip(qs,expected))
@@ -270,6 +274,9 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
     selected=await policy(db,actor,course_id,data['policy_version_id']);rules=b.policy_rules(selected)
     await concepts(db,actor,course_id,data['knowledge_point_ids'])
     plan = data.get('assessment')
+    saved = data.get('saved_assessment')
+    if saved and (not plan or data['mode'] != 'rule_template'):
+        fail('INVALID_ASSESSMENT',422,'导入题稿须指定组题配置')
     if plan:
         if (v['kind'] not in ('source_text','lesson') or data.get('resource_kind','exercise') != 'exercise'
                 or data.get('run_mode','execute') != 'execute'
@@ -304,7 +311,7 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
         await current_policy(db,actor,course_id,data['policy_version_id'])
         b.matching(request,b.course_etag(c));task=str(uuid4());resource=str(uuid4());version=str(uuid4())
         if plan:
-            content, restricted = await offline_assessment(db, actor, v, data['knowledge_point_ids'], plan)
+            content, restricted = await offline_assessment(db, actor, v, data['knowledge_point_ids'], plan, saved)
             await content_valid(db, actor, course_id, content, restricted)
         else:
             content={'title':'Java 布尔表达式判断练习','body_text':'固定 Java 布尔表达式规则模板；所选资料仅建立来源关联，未进行语义生成。请选择每个表达式的结果。','questions':[{'item_id':'q1','type':'boolean','prompt':'已知 int a = 7, b = 3，表达式 a > b && b > 0 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'},{'item_id':'q2','type':'boolean','prompt':'已知 boolean enabled = false，表达式 !enabled || (5 < 2) 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'}],'knowledge_point_ids':data['knowledge_point_ids'],'source_refs':[{'resource_version_id':str(v['id']),'locator':'课程资料','content_hash':v['content_hash']}]}
@@ -312,7 +319,8 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
         await b.execute(db,"INSERT INTO ea.task_run(id,org_id,course_id,requested_by,operation,idempotency_key,input_hash,input_refs,result_refs,status,attempt_count,max_attempts,completed_at) VALUES(:id,:org,:course,:actor,'generate',:key,:hash,CAST(:input AS jsonb),CAST(:refs AS jsonb),'succeeded',1,1,now())",id=task,org=actor.org_id,course=course_id,actor=actor.principal_id,key=request.headers['idempotency-key'],hash=b.digest(data),input=b.canonical({'mode':'rule_template','source_version_id':str(v['id']),'policy_version_id':data['policy_version_id']}),refs=b.canonical({'resource_id':resource,'resource_version_id':version}))
         await b.execute(db,"INSERT INTO ea.resource(id,org_id,course_id,kind,title,owner_id) VALUES(:id,:org,:course,'exercise',:title,:actor)",id=resource,org=actor.org_id,course=course_id,title=content['title'],actor=actor.principal_id)
         await b.execute(db,"INSERT INTO ea.resource_version(id,org_id,course_id,resource_id,version,source_version_id,generation_task_id,policy_version_id,content,restricted_content,content_hash,processing_state,generation_mode,provenance,source_manifest,forced_review,created_by) VALUES(:id,:org,:course,:resource,1,:source,:task,:policy,CAST(:content AS jsonb),CAST(:restricted AS jsonb),:hash,'ready','rule_template','demo',CAST(:manifest AS jsonb),:forced,:actor)",id=version,org=actor.org_id,course=course_id,resource=resource,source=v['id'],task=task,policy=data['policy_version_id'],content=b.canonical(content),restricted=b.canonical(restricted),hash=b.digest({'content':content,'restricted_content':restricted}),manifest=b.canonical(
-            {'rule_template':'java-assessment-v1','model_called':False,'assessment':plan}
+            {'rule_template':'java-assessment-v1','model_called':False,'assessment':plan,
+             **({'saved_assessment':saved} if saved else {})}
             if plan else {'rule_template':'java-boolean-v1','model_called':False}),forced=bool(plan) or rules['require_human_review'] or not rules['allow_rule_auto_publish'],actor=actor.principal_id)
         return {'task_id':task,'resource_id':resource,'resource_version_id':version}
     result=await b.write_once(db,actor,request,'generation.rule',data,course_id,change)

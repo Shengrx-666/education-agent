@@ -10,6 +10,21 @@ from generation.workflow import validate_question, model_input
 
 
 class AssessmentTests(unittest.TestCase):
+    def test_luna_replay(self):
+        from saved_assessment import load_group, build_saved
+        text = (root.parent / "deliverables/03-demo/java-conditionals-teaching-text.md").read_text(encoding="utf8")
+        for kind, total in (("exercise", 20), ("exam", 100)):
+            plan = load_group(kind)["assessment"]
+            args = (plan, {"java.condition":"id"}, text, "src", "hash")
+            content, keys = build_saved(*args)
+            self.assertEqual(sum(q["maximum_score"] for q in content["questions"]), total)
+            self.assertEqual(len(content["questions"]), len(keys["answers"]))
+            self.assertNotIn("rationale", str(content))
+            with self.assertRaises(ValueError):
+                build_saved(plan, args[1], text+"其他内容", "src", "hash")
+            with self.assertRaises(ValueError):
+                build_saved(dict(plan, sections=[]), *args[1:])
+
     def setUp(self):
         self.plan = dict(kind="exam", difficulty="standard", sections=[
             dict(type=t, count=1, points=p) for t,p in zip(
