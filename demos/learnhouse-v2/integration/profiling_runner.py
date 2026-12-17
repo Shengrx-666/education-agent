@@ -245,6 +245,22 @@ def _to_research_record(ev: SupportedJavaEvidence, worker_student_id: str, *, fo
     return row
 
 
+def _fixture_boundary(code, items):
+    """仅在单知识点作答中核对同一临界值，不根据扣分推断错误。"""
+    if code != "java.condition":
+        return None
+    for x in items:
+        if x["score"] is None or x["score"] == x["maximum"] or len(x["codes"]) != 1:
+            continue
+        limits = re.findall(r"(?:至少(?:为)?|不低于|达到|大于等于|>=)\s*(-?\d+)(?![.\d])", x["prompt"])
+        for limit in limits:
+            match = re.search(r"(?<![=>])(?P<op>>|<=)\s*" + re.escape(limit) + r"(?=\s*[)&|;?:])", x["program"])
+            if match:
+                return (f"{x['item_id']} 对 {limit} 使用了比较 `{match['op']}`，"
+                        "请核对恰好等于临界值时进入的分支。")
+    return None
+
+
 class _FixtureProfilingClient:
     """可控离线联调诊断客户端（零外部网络/付费调用）。
 
@@ -269,23 +285,9 @@ class _FixtureProfilingClient:
             if items and all(x["score"] == x["maximum"] for x in items):
                 status, desc = "Good", "关联题目本次得分完整。"
             else:
-                for x in items:
-                    if x["score"] is None or x["score"] == x["maximum"] or len(x["codes"]) != 1:
-                        continue
-                    if code != "java.condition":
-                        continue
-                    # Only compare the SAME literal. An unrelated upper-bound check
-                    # or a formatting deduction cannot diagnose a boundary error.
-                    limits = re.findall(r"(?:至少(?:为)?|不低于|达到|大于等于|>=)\s*(-?\d+)(?![.\d])", x["prompt"])
-                    for limit in limits:
-                        match = re.search(r"(?<![=>])(?P<op>>|<=)\s*" + re.escape(limit) + r"(?=\s*[)&|;?:])", x["program"])
-                        if match:
-                            status = "Bad"
-                            desc = (f"{x['item_id']} 对 {limit} 使用了比较 `{match['op']}`，"
-                                    "请核对恰好等于临界值时进入的分支。")
-                            break
-                    if status == "Bad":
-                        break
+                issue = _fixture_boundary(code, items)
+                if issue:
+                    status, desc = "Bad", issue
             observations.append({"concept_id": code, "status": status,
                                  "description": f"《{ev.problem_title}》{'、'.join(marks)}。{desc}"})
         return {"observations": observations}
@@ -366,6 +368,11 @@ def _build_projection_from_profile(
                 "concept_code": code,
                 "status": o["status"],
                 "issue_description": o["description"],
+                # 此版本离线规则只在明确识别临界值比较问题时给出 Bad。
+                **({"error_type": "boundary_condition"}
+                   if model_connection == "not_verified_fixture" and code == "java.condition"
+                   and o.get("model_id", profile.get("model_id")) == "fixture-java-profiling-v2"
+                   and _fixture_boundary(code, [q for q in ev.items if code in q["codes"]]) else {}),
                 "effective_grade": item["effective_grade"],
                 "model_id": item["model_id"],
                 "prompt_version": prompt_version,

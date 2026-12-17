@@ -92,12 +92,17 @@ async def student_status(db, actor, course, student):
         ORDER BY version DESC LIMIT 1""", org=actor.org_id, course=course, student=student)
     if not profile:
         return _empty_status(course, student)
-    task = await b.one(db, """SELECT *,lease_until<=clock_timestamp() AS lease_expired
-        FROM ea.task_run WHERE org_id=:org AND course_id=:course AND requested_by=:actor
+    # 重新选题沿用原任务，状态页返回最新版本，保留首次交回的回执。
+    task = await b.one(db, """SELECT *,lease_until<=clock_timestamp() AS lease_expired,
+        (SELECT r.id FROM ea.recommendation_version r
+         WHERE r.task_id=t.id AND r.org_id=t.org_id AND r.course_id=t.course_id
+           AND r.student_id=:user_id AND CAST(r.profile_version_id AS text)=t.input_refs->>'profile_version_id'
+         ORDER BY r.created_at DESC,r.id DESC LIMIT 1) AS latest_version
+        FROM ea.task_run t WHERE org_id=:org AND course_id=:course AND requested_by=:actor
           AND operation='recommend' AND input_refs->>'student_id'=:student
           AND input_refs->>'profile_version_id'=:profile
         ORDER BY created_at DESC,id DESC LIMIT 1""", org=actor.org_id, course=course,
-        actor=actor.principal_id, student=str(student), profile=str(profile['id']))
+        actor=actor.principal_id, student=str(student), user_id=student, profile=str(profile['id']))
     if not task:
         return _empty_status(course, student, profile)
     recovery = recovery_state(task)
@@ -108,7 +113,7 @@ async def student_status(db, actor, course, student):
         'course_id': course, 'student_id': student,
         'profile_version_id': str(profile['id']), 'profile_version': profile['version'],
         'state': state, 'task_id': str(task['id']), 'task_status': task['status'],
-        'recommendation_version_id': result_refs.get('recommendation_version_id'),
+        'recommendation_version_id': str(task['latest_version']) if task.get('latest_version') else result_refs.get('recommendation_version_id'),
         'execution_epoch': task['execution_epoch'], 'error_code': task.get('error_code'),
         'can_cancel': task['status'] in {'queued', 'running'}, 'can_recover': can_recover,
         'recovery_state': recovery,

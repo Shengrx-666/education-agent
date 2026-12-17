@@ -5161,8 +5161,8 @@
     "/evidence/{evidence_id}/content": {
       "get": {
         "operationId": "getEducationEvidenceContent",
-        "summary": "教师查看评分依据",
-        "description": "仅获授 evidence.read 且授权范围覆盖该课程与学生的教师可读取有效评分依据。",
+        "summary": "核对作答依据与主动反馈",
+        "description": "学生本人或获授对应课程及学生范围 evidence.read 的教师可以回查当前有效评分和主动反馈。笔记正文不在本接口返回。",
         "tags": [
           "education"
         ],
@@ -5283,15 +5283,101 @@
         "x-pages": [
           "T11"
         ],
-        "x-permissions": "teacher with scoped evidence.read",
+        "x-permissions": "student owner or teacher with scoped evidence.read",
         "x-tables": [
           "ea.evidence_event",
           "ea.submission",
           "ea.note_permission",
           "public.learner_note"
         ],
-        "x-transaction-preconditions": "仅获授 evidence.read 且授权范围覆盖该课程与学生的教师可读取有效评分依据。",
-        "x-implementation-status": "design_only"
+        "x-transaction-preconditions": "学生本人或获授对应课程及学生范围 evidence.read 的教师可以回查当前有效评分和主动反馈。笔记正文不在本接口返回。",
+        "x-implementation-status": "implemented"
+      }
+    },
+    "/courses/{course_id}/students/{student_id}/recommendations/{version_id}/exercises/{binding_id}": {
+      "get": {
+        "operationId": "openRecommendedExercise",
+        "summary": "核对版本与访问权限后打开推荐练习",
+        "parameters": [
+          {"name": "course_id", "in": "path", "required": true, "schema": {"type": "integer"}},
+          {"name": "student_id", "in": "path", "required": true, "schema": {"type": "integer"}},
+          {"name": "version_id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "binding_id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "rank", "in": "query", "description": "逐题推荐必须携带冻结序号，旧作业级推荐省略。", "schema": {"type": "integer", "minimum": 1}}
+        ],
+        "responses": {
+          "200": {"description": "作业、作答资格与可选的题目位置", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RecommendedExercise"}}}},
+          "403": {"description": "无访问权限"},
+          "404": {"description": "练习或题目不可用"},
+          "409": {"description": "画像或证据失效"}
+        }
+      }
+    },
+    "/courses/{course_id}/students/{student_id}/recommendations/{version_id}/rematch": {
+      "post": {
+        "operationId": "rematchEducationRecommendation",
+        "summary": "教师按原推荐目标重新匹配可用练习",
+        "tags": [
+          "education"
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "student_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "缺题目标减少时创建新版本",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "updated"
+                  ],
+                  "properties": {
+                    "updated": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "无操作权限"
+          },
+          "409": {
+            "description": "推荐、画像或证据已变更"
+          }
+        }
       }
     },
     "/courses/{course_id}/students/{student_id}/recommendations": {
@@ -7810,6 +7896,15 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "error_subtype": {
+            "type": "string"
+          },
+          "resource_purpose": {
+            "enum": [
+              "practice",
+              "exam"
+            ]
+          },
           "item_id": {
             "type": "string"
           },
@@ -7821,6 +7916,18 @@
               "short_answer",
               "code_text"
             ]
+          },
+          "difficulty": {
+            "type": "string",
+            "enum": ["foundation", "standard", "challenge", "basic", "medium", "hard", "unspecified", "基础", "中等", "困难"]
+          },
+          "error_tags": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]*$"
+            }
           },
           "prompt": {
             "type": "string"
@@ -7869,6 +7976,12 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "resource_purpose": {
+            "enum": [
+              "practice",
+              "exam"
+            ]
+          },
           "title": {
             "type": "string"
           },
@@ -8085,6 +8198,10 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "allow_review": {
+            "type": "boolean",
+            "description": "当前课程是否允许学生申请成绩复核"
+          },
           "course": {
             "$ref": "#/components/schemas/CourseSummary"
           },
@@ -9550,6 +9667,14 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "recommendation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "recommendation_rank": {
+            "type": "integer",
+            "minimum": 1
+          },
           "recipient_id": {
             "type": "string",
             "format": "uuid"
@@ -10985,6 +11110,22 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "question_content": {
+            "type": "object"
+          },
+          "answer_snapshot": {
+            "type": "object"
+          },
+          "effective_grade": {
+            "type": "object"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "self_report": {
+            "type": "object"
+          },
           "evidence_id": {
             "type": "string",
             "format": "uuid"
@@ -11044,16 +11185,7 @@
             "description": "服务端强ETag；客户端原样用于If-Match，不解析为数据库version。"
           }
         },
-        "required": [
-          "evidence_id",
-          "source_type",
-          "submission_id",
-          "note_id",
-          "content_text",
-          "answers",
-          "source_version_id",
-          "etag"
-        ],
+        "required": ["evidence_id", "source_type", "etag"],
         "description": "只返回本次授权的原文部分；profile_use不授权teacher_read。无原始来源返回404，不伪造原文。"
       },
       "RecommendationItem": {
@@ -11123,10 +11255,149 @@
           "reason"
         ]
       },
+      "RecommendedExercise": {
+        "type": "object",
+        "required": ["binding_id", "question_content", "start_option", "etag"],
+        "properties": {
+          "binding_id": {"type": "string", "format": "uuid"},
+          "question_content": {"type": "object"},
+          "start_option": {"type": "object"},
+          "etag": {"type": "string"},
+          "recommended_position": {"type": "integer", "minimum": 1}
+        }
+      },
       "ResearchRecommendationItem": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "practice": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "evidence_id"
+                  ],
+                  "properties": {
+                    "evidence_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "item_id": {
+                      "type": "string"
+                    },
+                    "question_type": {
+                      "type": "string"
+                    },
+                    "error_subtype": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "item_id": {
+                "type": "string"
+              },
+              "rank": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "position": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "primary": {
+                "type": "boolean"
+              },
+              "type": {
+                "enum": [
+                  "boolean",
+                  "single_choice",
+                  "short_answer",
+                  "code_text"
+                ]
+              },
+              "difficulty": {
+                "enum": [
+                  "basic", "medium", "hard", "unspecified", "foundation",
+                  "standard",
+                  "challenge",
+                  null
+                ]
+              },
+              "concept_id": {
+                "type": "string"
+              },
+              "learning_goal": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "strategy": {
+                "enum": [
+                  "foundation",
+                  "targeted",
+                  "extension",
+                  "diagnostic"
+                ]
+              },
+              "observed_at": {
+                "type": "array",
+                "items": {"type": "string", "format": "date-time"}
+              },
+              "evidence_count": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "match_relations": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "same_concept",
+                  "same_error_type",
+                  "same_question_type"
+                ],
+                "properties": {
+                  "same_concept": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "same_error_type": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "same_question_type": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            },
+            "required": [
+              "item_id",
+              "rank",
+              "position",
+              "primary",
+              "type",
+              "difficulty",
+              "concept_id",
+              "learning_goal",
+              "reason",
+              "strategy",
+              "evidence_count",
+              "match_relations"
+            ]
+          },
           "title": {"type": "string"},
           "resource_version": {"type": "integer"},
           "provenance": {"type": "string"},
@@ -11214,6 +11485,55 @@
               "concept_ids"
             ],
             "properties": {
+              "recommendation_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "details": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "concept_id",
+                    "strategy",
+                    "requirement",
+                    "difficulty",
+                    "error_type",
+                    "question_types"
+                  ],
+                  "properties": {
+                    "concept_id": {
+                      "type": "string"
+                    },
+                    "strategy": {
+                      "type": "string"
+                    },
+                    "requirement": {
+                      "type": "string"
+                    },
+                    "difficulty": {
+                      "enum": [
+                        "basic", "medium", "hard", "unspecified", "foundation",
+                        "standard",
+                        null
+                      ]
+                    },
+                    "error_type": {
+                      "enum": [
+                        "boundary_condition", "boundary_omission", "branch_logic_error", "concept_misconception", "incomplete_key_point", "output_format_error", "syntax_error", "misread_prompt", "insufficient_evidence",
+                        null
+                      ]
+                    },
+                    "question_types": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
               "concept_ids": {
                 "type": "array",
                 "minItems": 1,
@@ -11280,6 +11600,7 @@
             "type": "string",
             "enum": [
               "ready",
+              "deferred",
               "no_content",
               "pending",
               "not_connected",
@@ -12527,6 +12848,9 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "practice_focus": {
+            "enum": ["boundary_condition","boundary_omission","output_format_error","syntax_error"]
+          },
           "source_version_id": {
             "type": "string",
             "format": "uuid"
@@ -12689,6 +13013,9 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "foundation_practice": {
+            "type": "boolean"
+          },
           "source_version_id": {
             "type": "string",
             "format": "uuid"

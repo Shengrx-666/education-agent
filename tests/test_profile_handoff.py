@@ -1,0 +1,77 @@
+"""V2 交接验收。三类画像使用同一题库和同一知识点。"""
+import unittest
+
+from recommendation.profile_handoff import apply_profile, difficulty
+from recommendation.question_matching import match_questions
+from recommendation.practice_sequence import build_practice_sequence
+from test_practice_sequence import bank
+
+
+def inputs(tier, error=None):
+    point = dict(knowledge_point_id='kp', mastery_tier=tier, evidence_ids=['event'],
+                 by_question_type={'boolean':{'Good':1}},
+                 by_difficulty={'basic':dict(Good=2,Bad=int(tier=='weak_foundation'))})
+    dims = dict(knowledge_mastery={'concepts':{'branch':point}},
+                error_patterns={'by_category':{'knowledge_misunderstanding':1}},
+                short_term_state={'recent_error_subtypes':[error]},
+                long_term_performance={'overall_trend':'stable_good'})
+    issues = [dict(evidence_id='event', concept_code='branch', knowledge_point_id='kp',
+                   item_id='q4', question_type='code_text', source_difficulty='基础' if tier=='weak_foundation' else '中等',
+                   error_subtype=error,status='Bad')] if error else []
+    profile = dict(id='version',student_id=1,evidence_manifest=[dict(evidence_id='event',record_id='record')],
+                   research_fields=dict(profile_dimensions=dims,exposed_issues={'items':issues}))
+    plan = dict(schema='practice-needs-v1',student_id='1',profile_version_id='version',
+                decision='recommend',needs=[dict(concept_id='branch')])
+    return plan, profile
+
+
+def select(plan,profile,resources=None):
+    apply_profile(plan,profile,['record'])
+    candidates = match_questions(plan['needs'][0],resources or [bank()],set(),include_support=True)
+    return build_practice_sequence(plan,{'branch':candidates})
+
+
+class HandoffTests(unittest.TestCase):
+    def test_foundation(self):
+        result = select(*inputs('weak_foundation','concept_misconception'))
+        self.assertEqual([i['type'] for i in result['items']],['boolean','single_choice'])
+        self.assertTrue(all(i['difficulty']=='basic' for i in result['items']))
+
+    def test_boundary(self):
+        plan, profile = inputs('needs_consolidation','boundary_omission')
+        items = select(plan,profile)['items']
+        self.assertEqual([i['type'] for i in items],['boolean','single_choice','code_text'])
+        self.assertFalse(items[0]['match_relations']['same_question_type'])
+        self.assertTrue(all(items[-1]['match_relations'].values()))
+        self.assertEqual(items[-1]['source_items'][0]['evidence_id'],'event')
+        self.assertEqual(items[-1]['source_items'][0]['item_id'],'q4')
+
+    def test_extension(self):
+        for level in ('中等','hard'):
+            resource = bank()
+            next(q for q in resource['questions'] if q['item_id']=='advanced')['difficulty']=level
+            result = select(*inputs('stable_basic'),[resource])
+            self.assertEqual([i['item_id'] for i in result['items']],['advanced'])
+
+    def test_deferred_and_exam(self):
+        result = select(*inputs('stable_basic'),[dict(bank(),resource_purpose='exam')])
+        self.assertEqual(result['state'],'deferred')
+        self.assertEqual(result['items'],[])
+
+    def test_format_only(self):
+        resource = bank()
+        resource['questions'][0]['error_tags'] = ['output_format_error']
+        items = select(*inputs('needs_consolidation','output_format_error'),[resource])['items']
+        self.assertEqual([i['item_id'] for i in items],['other'])
+        self.assertEqual(items[0]['strategy'],'diagnostic')
+
+    def test_unbound_and_wrong_version(self):
+        plan,profile = inputs('needs_consolidation','boundary_omission')
+        profile['evidence_manifest'] = []
+        self.assertEqual(select(plan,profile)['state'],'insufficient_evidence')
+        profile['id']='different'
+        with self.assertRaises(ValueError):
+            select(plan,profile)
+
+    def test_missing_level(self):
+        self.assertEqual(difficulty(None),'unspecified')

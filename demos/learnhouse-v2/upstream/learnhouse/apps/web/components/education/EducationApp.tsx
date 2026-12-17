@@ -596,13 +596,14 @@ function Workspace(props: WorkspaceProps) {
       <Admin section={sub || 'overview'} notify={notify} session={session} />
     )
   if (role === 'student' && sub === 'recommended') {
-    const [, , course, student, decision, binding] = parts
-    if (parts.length !== 6 || !/^\d+$/.test(course) ||
+    const [, , course, student, decision, binding, rank] = parts
+    if (![6, 7].includes(parts.length) || (rank && !/^[1-9]\d*$/.test(rank)) || !/^\d+$/.test(course) ||
         student !== String(session.principal.user_id) ||
         ![decision, binding].every(value => /^[0-9a-f-]{36}$/i.test(value)))
       return <Notice error>推荐入口无效，请返回课程重新查看建议。</Notice>
-    const source = `/courses/${course}/students/${student}/recommendations/${decision}/exercises/${binding}`
-    return <Binding role={role} id={binding} notify={notify} source={source} />
+    const source = `/courses/${course}/students/${student}/recommendations/${decision}/exercises/${binding}` +
+      (rank ? `?rank=${rank}` : '')
+    return <Binding key={source} recommendationId={decision} rank={rank ? Number(rank) : undefined} role={role} id={binding} notify={notify} source={source} />
   }
   if (sub === 'courses' && id)
     return (
@@ -612,7 +613,8 @@ function Workspace(props: WorkspaceProps) {
     return <Resource role={role} id={id} notify={notify} />
   if (sub === 'bindings' && id)
     return <Binding role={role} id={id} notify={notify} />
-  if (sub === 'attempts' && id) return <Attempt id={id} notify={notify} />
+  if (sub === 'attempts' && id)
+    return <Attempt key={id} id={id} notify={notify} focusPosition={Number(parts[3]) || undefined} />
   if (sub === 'submissions' && id)
     return <Submission role={role} id={id} notify={notify} />
   if (sub === 'tasks' && id) return <Task id={id} />
@@ -1150,34 +1152,46 @@ function SourceForm({
 function Generator({
   course: d,
   notify,
+  gap,
 }: {
   course: D
+  gap?: D
   notify: (s: string) => void
 }) {
   const executeCapability = d.capabilities?.find((value: D) => value.key === 'generation_execute')
+  const fixtureCapability = d.capabilities?.some((value: D) => value.key === 'generation_fixture')
+  const point = gap && (d.knowledge_points || []).filter((k: D) => k.code === gap.concept_id)
+    .sort((a: D, b: D) => b.version - a.version)[0]
+  const canExecute = executeCapability?.concept_codes?.includes(gap?.concept_id)
+  const basicGap = gap?.strategy === 'foundation' || gap?.difficulty === 'basic'
+  const prefillMode = basicGap ? 'rule_template'
+    : canExecute ? 'execute' : fixtureCapability ? 'fixture' : 'rule_template'
   const router = useRouter(),
     sources = (d.resources || []).filter(
       (r: D) => r.kind === 'source_text' || r.kind === 'lesson'
     ),
     [source, setSource] = useState(sources[0]?.id || ''),
     [requirement, setRequirement] = useState(
-      '练习 Java 布尔表达式、条件判断与短路求值。'
+      gap?.requirement ?? '练习 Java 布尔表达式、条件判断与短路求值。'
     ),
     [selected, setSelected] = useState<string[]>(
-      (d.knowledge_points || []).filter((point: D) =>
+      gap ? (point ? [point.id] : []) : (d.knowledge_points || []).filter((point: D) =>
         !executeCapability || executeCapability.concept_codes?.includes(point.code)).map((point: D) => point.id)
     ),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
-    [generationMode, setGenerationMode] = useState(executeCapability ? 'execute' : 'rule_template'),
+    [generationMode, setGenerationMode] = useState(gap ? prefillMode : executeCapability ? 'execute' : 'rule_template'),
     [resourceKind, setResourceKind] = useState('exercise'),
-    [difficulty, setDifficulty] = useState('standard'),
+    [difficulty, setDifficulty] = useState(gap?.difficulty === 'medium' ? 'standard' : gap?.difficulty || 'standard'),
     [confirmed, setConfirmed] = useState(false),
     [budgetLimit, setBudgetLimit] = useState(''),
     [maxCalls, setMaxCalls] = useState(8)
   const fixtureMode = generationMode === 'fixture'
   const executeMode = generationMode === 'execute'
-  const fixtureCapability = d.capabilities?.some((value: D) => value.key === 'generation_fixture')
+  if (gap && (!point || (!executeMode && point.code !== 'java.condition') ||
+      (gap.question_types?.includes('code_text') && !executeMode && !fixtureMode) ||
+      (['syntax_error', 'output_format_error'].includes(gap.error_type) && !executeMode)))
+    return <Notice>当前课程没有适配该目标的生成方式，请检查现有题库或联系课程管理员。</Notice>
   const eligibleTargets = (d.knowledge_points || []).filter(
     (point: D) => executeMode ? executeCapability?.concept_codes?.includes(point.code) : point.code === 'java.condition'
   )
@@ -1192,8 +1206,9 @@ function Generator({
         body: {
           ...((fixtureMode || executeMode)
             ? { mode: 'course_generator', run_mode: generationMode, resource_kind: resourceKind, difficulty,
+                ...(gap?.error_type ? { practice_focus: gap.error_type } : {}),
                 max_calls: fixtureMode ? 4 : maxCalls, ...(executeMode ? { confirm_paid: confirmed } : {}) }
-            : { mode: 'rule_template' }),
+            : { mode: 'rule_template', ...(basicGap ? { foundation_practice: true } : {}) }),
           source_version_id: source,
           policy_version_id: d.policy_version_id,
           knowledge_point_ids: selected,
@@ -1218,11 +1233,12 @@ function Generator({
     <div className="edu-split">
       <Panel padded>
         <form className="edu-form" onSubmit={generate}>
-          <h2>按课程资料备课</h2>
+          <h2>{gap ? '按缺题目标备课' : '按课程资料备课'}</h2>
+          {gap && !executeMode && <Notice>当前使用固定题目，教学目标不会改变题干。请检查是否与已做练习重复。</Notice>}
           <p className="edu-muted">
             选择教材、知识点和教学目标，生成讲义或配套练习，审核后可发布给班级。
           </p>
-          {(fixtureCapability || executeCapability) && (
+          {!gap && (fixtureCapability || executeCapability) && (
             <Field label="生成方式">
               <select className={INPUT} value={generationMode} onChange={(e) => {
                 const mode = e.target.value
@@ -1242,13 +1258,13 @@ function Generator({
           {(fixtureMode || executeMode) && (
             <>
               <Field label="资源类型">
-                <select className={INPUT} value={resourceKind} onChange={(e) => setResourceKind(e.target.value)}>
+                <select className={INPUT} disabled={!!gap} value={resourceKind} onChange={(e) => setResourceKind(e.target.value)}>
                   <option value="exercise">配套练习</option>
                   <option value="lesson">讲义与讲解例题</option>
                 </select>
               </Field>
               <Field label="难度">
-                <select className={INPUT} value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>
+                <select className={INPUT} disabled={!!gap} value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>
                   <option value="foundation">基础</option>
                   <option value="standard">标准</option>
                   <option value="challenge">挑战</option>
@@ -1278,7 +1294,7 @@ function Generator({
                 <label key={k.id} className="edu-inline">
                   <input
                     type="checkbox"
-                    checked={selected.includes(k.id)}
+                    disabled={!!gap} checked={selected.includes(k.id)}
                     onChange={(e) =>
                       setSelected(
                         e.target.checked
@@ -1296,7 +1312,7 @@ function Generator({
           <Field label="教学目标与要求">
             <textarea
               className={TEXTAREA}
-              value={requirement}
+              readOnly={!!gap && !executeMode} value={requirement}
               maxLength={4000}
               onChange={(e) => setRequirement(e.target.value)}
               required
@@ -1354,15 +1370,28 @@ function Generator({
 
 function Questions({
   content,
+  focusPosition,
   answers,
   onChange,
   readOnly = false,
 }: {
   content: D
+  focusPosition?: number
   answers?: D[]
   onChange?: (id: string, value: any) => void
   readOnly?: boolean
 }) {
+  const anchor = useId()
+  // 仅在进入页面时定位，编辑答案时不抢焦点。
+  useEffect(() => {
+    if (!focusPosition || !onChange) return
+    const frame = requestAnimationFrame(() => {
+      const target = document.getElementById(anchor)
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView({ block: 'center' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [anchor, focusPosition, Boolean(onChange), content?.questions?.length])
   return (
     <div className="edu-stack">
       {content?.body_text && (
@@ -1375,7 +1404,10 @@ function Questions({
         return (
           <Panel className="edu-question" key={q.item_id}>
             <div className="edu-inline justify-between">
-              <h3>题目 {i + 1}</h3>
+              <h3 id={focusPosition === i + 1 ? anchor : undefined} tabIndex={-1} className="edu-inline">
+                题目 {i + 1}
+                {focusPosition === i + 1 && <StatusPill status="neutral">本次推荐</StatusPill>}
+              </h3>
               <span className="edu-small edu-muted">{q.maximum_score} 分</span>
             </div>
             <p className="edu-content my-4">{q.prompt}</p>
@@ -1397,12 +1429,12 @@ function Questions({
               ) : q.type === 'single_choice' ? (
                 <div className="edu-choices">
                   {q.choices?.map((c: D) => (
-                    <label className="edu-choice" key={c.id || c.value}>
+                    <label className="edu-choice" key={c.key ?? c.id ?? c.value}>
                       <input
                         type="radio"
                         name={q.item_id}
-                        checked={value === (c.id || c.value)}
-                        onChange={() => onChange(q.item_id, c.id || c.value)}
+                        checked={value === (c.key ?? c.id ?? c.value)}
+                        onChange={() => onChange(q.item_id, c.key ?? c.id ?? c.value)}
                       />
                       {c.text || c.label}
                     </label>
@@ -1670,6 +1702,8 @@ function Resource({
                 {role === 'teacher' && d.restricted_content && (
                   <Panel padded>
                     <h3>教师参考答案</h3>
+                    {d.content.questions?.some((q: D) => q.error_tags?.length) &&
+                      <Notice>专项标签为 {d.content.questions.flatMap((q: D) => q.error_tags || []).map((tag: string) => errorLabels[tag] || tag).join("、")}。请核对题干与答案，不相符请驳回。</Notice>}
                     {(d.version.generation_mode === 'research_generator' || d.candidate_history) && (
                       <>
                         <p>{d.version.provenance === 'simulated' ? '合成样例' : '模型生成'} · 第 {d.version.version} 版</p>
@@ -1795,7 +1829,7 @@ function BindingForm({
           due_at: new Date(due).toISOString(),
           max_attempts: Number(attempts),
           answer_release: 'after_effective',
-          allow_review: true,
+          allow_review: c.allow_review !== false,
         },
       })
       notify('作业已布置给班级')
@@ -1815,6 +1849,7 @@ function BindingForm({
           {c.classes?.find((x: D) => x.id === p.usergroup_id)?.name ||
             p.usergroup_id}
         </p>
+        {c.allow_review === false && <Notice>当前课程未开放学生成绩复核申请。</Notice>}
         <Field label="作业标题">
           <input
             className={INPUT}
@@ -1860,10 +1895,14 @@ function Binding({
   id,
   notify,
   source,
+  recommendationId,
+  rank,
 }: {
   role: string
   id: string
   source?: string
+  recommendationId?: string
+  rank?: number
   notify: (s: string) => void
 }) {
   const router = useRouter(),
@@ -1881,12 +1920,13 @@ function Binding({
       const option = source ? d.start_option : null
       if (source && (!option || !['normal', 'grant', 'resume'].includes(option.kind)))
         throw new Error('推荐练习的作答资格已变化，请返回课程刷新。')
+      const focus = source && d.recommended_position ? `/${d.recommended_position}` : ''
       const draft = d.recipient?.attempts?.find((a: D) =>
         a.status === 'draft' && (!source || (option.kind === 'resume' && a.id === option.attempt_id)))
       if (source && option.kind === 'resume' && !draft)
         throw new Error('草稿状态已变化，请返回课程刷新。')
       if (draft) {
-        router.push(pathFor('student', `/attempts/${draft.id}`))
+        router.push(pathFor('student', `/attempts/${draft.id}${focus}`))
         return
       }
       const a = await api(`/bindings/${id}/attempts`, {
@@ -1894,12 +1934,13 @@ function Binding({
         etag: d.etag,
         body: {
           recipient_id: d.recipient.id,
+          ...(recommendationId ? { recommendation_id: recommendationId, recommendation_rank: rank } : {}),
           resubmission_grant_id: source
             ? option.resubmission_grant_id
             : d.recipient.active_grants?.[0]?.id || null,
         },
       })
-      router.push(pathFor('student', `/attempts/${a.id}`))
+      router.push(pathFor('student', `/attempts/${a.id}${focus}`))
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -1948,7 +1989,8 @@ function Binding({
           {role === 'student' ? (
             <>
               <Panel padded className="edu-stack">
-                <h2>完成这次练习</h2>
+                <h2>{d.recommended_position ? `本次推荐第 ${d.recommended_position} 题` : '完成这次练习'}</h2>
+                {d.recommended_position && <p>进入后会定位到推荐题，提交时仍需完成整份作业。</p>}
                 <p>每次提交都会保留记录。请先保存草稿，再确认提交。</p>
                 <div>
                   <Button
@@ -1979,7 +2021,7 @@ function Binding({
                   ))}
                 </Panel>
               )}
-              <Questions content={d.question_content || { questions: [] }} />
+              <Questions focusPosition={d.recommended_position} content={d.question_content || { questions: [] }} />
             </>
           ) : (
             <>
@@ -2056,7 +2098,7 @@ function Binding({
     </AsyncContent>
   )
 }
-function Attempt({ id, notify }: { id: string; notify: (s: string) => void }) {
+function Attempt({ id, notify, focusPosition }: { id: string; notify: (s: string) => void; focusPosition?: number }) {
   const router = useRouter(),
     state = useRemote('/attempts/' + id),
     [answers, setAnswers] = useState<D[]>([]),
@@ -2147,6 +2189,7 @@ function Attempt({ id, notify }: { id: string; notify: (s: string) => void }) {
           {error && <Notice error>{error}</Notice>}
           <Questions
             content={d.question_content}
+            focusPosition={focusPosition}
             answers={answers}
             readOnly={d.status !== 'draft'}
             onChange={(item_id, value) => {
@@ -2615,6 +2658,75 @@ const practiceLabels = new Map([
   ['profile-observation-practice-v1', '根据最近作答匹配的同知识点练习'],
 ])
 
+const typeNames: Record<string, string> = {
+  boolean: '判断题', single_choice: '单选题', short_answer: '简答题', code_text: '编程题',
+}
+const levelNames: Record<string, string> = {
+  foundation: '基础', standard: '标准', challenge: '挑战',
+  basic: '基础', medium: '中等', hard: '困难', unspecified: '未标注',
+}
+
+const errorLabels: Record<string, string> = {
+  boundary_condition: '边界条件', boundary_omission: '边界条件遗漏', branch_logic_error: '分支逻辑错误',
+  concept_misconception: '基础概念偏差', incomplete_key_point: '答题要点缺失', misread_prompt: '审题错误',
+  output_format_error: '输出格式错误', syntax_error: '语法错误', insufficient_evidence: '证据不足',
+}
+
+function PracticeSource({ source }: { source: D }) {
+  const [show, setShow] = useState(false)
+  const state = useRemote(show ? `/evidence/${source.evidence_id}/content` : null)
+  return (
+    <div className="edu-stack">
+      <Button onClick={() => setShow(!show)}>
+        {show ? '收起作答依据' : '查看作答依据'}
+        {source.item_id && ` · ${source.item_id} · ${typeNames[source.question_type]} · ${errorLabels[source.error_subtype] || ''}`}
+      </Button>
+      {show && <AsyncContent state={state}>{(d) => (
+        <div className="edu-stack">
+          <Questions content={d.question_content} answers={d.answer_snapshot?.answers} readOnly />
+          {d.effective_grade?.item_scores?.map((q: D) => (
+            <p key={q.item_id}>{q.item_id} 得分 {q.score} / {q.maximum_score} {q.teacher_feedback || q.feedback}</p>
+          ))}
+          <Link href={pathFor('student', `/submissions/${d.submission_id}`)}>查看提交与评分记录</Link>
+        </div>
+      )}</AsyncContent>}
+    </div>
+  )
+}
+
+function PracticeDetail({ item, decision, points }: { item: D; decision: D; points: D[] }) {
+  const p = item.practice
+  const concept = points.find((point) => point.code === p.concept_id)?.label || p.concept_id
+  const matches = [
+    p.match_relations.same_concept && '同知识点',
+    p.match_relations.same_error_type && '同错误类型',
+    p.match_relations.same_question_type && '同题型',
+  ].filter(Boolean)
+  return (
+    <div className="min-w-0 break-words">
+      <div className="edu-inline">
+        <h3>{p.rank}. {item.title} · 第 {p.position} 题</h3>
+        {p.primary && <StatusPill status="neutral">重点练习</StatusPill>}
+      </div>
+      <p className="edu-small edu-muted">{[concept, typeNames[p.type], levelNames[p.difficulty]].filter(Boolean).join(' · ')}</p>
+      <p className="my-2">{p.learning_goal}</p>
+      <details>
+        <summary className="cursor-pointer">为什么推荐这道题</summary>
+        <p className="mt-2">{p.reason}</p>
+        <p className="edu-small edu-muted">
+          画像第 {decision.profile_version} 版 · {p.evidence_count} 条相关记录 · {matches.join('、')}
+        </p>
+        {p.sources?.map((source: D) => (
+          <PracticeSource key={source.evidence_id + '/' + source.item_id} source={source} />
+        ))}
+        {p.observed_at?.map((time: string) => (
+          <p className="edu-small edu-muted" key={time}>学习记录时间 {date(time)}</p>
+        ))}
+      </details>
+    </div>
+  )
+}
+
 // 展示正式 B 推荐与同知识点练习，区分失效和部分可用状态。
 function ResearchSuggestion({
   decision,
@@ -2644,34 +2756,37 @@ function ResearchSuggestion({
     <div className="edu-stack">
       <p className="edu-small edu-muted">
         {practiceLabels.get(decision.method_version) ||
-          (decision.validated_profile_version_id ? '已按最新评分重新核对原推荐' : '个性化推荐')}
+          '个性化推荐'}
         {decision.strategy === 'research_B' && (teacher || decision.provenance === 'simulated') && (
           <> · {label(decision.provenance)}</>
         )}
       </p>
-      {decision.state !== 'insufficient_evidence' && <p>{decision.reason}</p>}
+      {!['insufficient_evidence', 'no_content'].includes(decision.state) && <p>{decision.reason}</p>}
       {decision.concept_ids?.length > 0 && <p>目标知识点：{decision.concept_ids.map((code: string) =>
         knowledgePoints.find((point) => point.code === code)?.label || (teacher ? code : '课程知识点')).join('、')}</p>}
       {decision.state === 'insufficient_evidence' && <Notice>目前还无法判断适合练习哪些内容，请先完成课程作业。</Notice>}
       {decision.state === 'no_content' && <Notice>已选定知识目标，暂时没有可访问的练习。</Notice>}
       {decision.availability?.status === 'partial' && (
         <Notice>
-          原推荐中的 {decision.availability.unavailable_count} 项练习已撤回、过期或不再有权访问，
+          原推荐中的 {decision.availability.unavailable_count} 项练习已完成或暂不可用，
           当前仅显示仍然有效的练习。
         </Notice>
       )}
       {decision.state === 'ready' && (decision.items || []).filter((item: D) =>
-        item.open_api_path === prefix + item.binding_id
+        item.open_api_path === prefix + item.binding_id + (item.practice ? `?rank=${item.practice.rank}` : '')
       ).map((item: D) => (
-        <div key={item.binding_id} className="edu-list-row">
-          <span>{item.title}</span>
+        <div key={`${item.binding_id}-${item.practice?.rank ?? 0}`} className="edu-list-row">
+          {item.practice
+            ? <PracticeDetail item={item} decision={decision} points={knowledgePoints} />
+            : <span>{item.title}</span>}
           {teacher ? (
             <Link className={buttonClass('secondary', 'sm')} href={pathFor('teacher', `/bindings/${item.binding_id}`)}>
               查看作业
             </Link>
           ) : (
             <Link className={buttonClass('secondary', 'sm')} href={pathFor('student',
-              `/recommended/${decision.course_id}/${decision.student_id}/${decision.id}/${item.binding_id}`)}>
+              `/recommended/${decision.course_id}/${decision.student_id}/${decision.id}/${item.binding_id}` +
+              (item.practice ? `/${item.practice.rank}` : ''))}>
               打开推荐练习
             </Link>
           )}
@@ -2725,6 +2840,54 @@ function TeacherProgress({
         </section>
       ))}
     </Panel>
+  )
+}
+
+function BankGap({ gap, course, studentId, reload }: {
+  gap: D; course: D; studentId: number; reload: () => void
+}) {
+  const [selected, setSelected] = useState<D | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const label = (code: string) => course.knowledge_points?.find((p: D) => p.code === code)?.label || code
+  async function rematch() {
+    setBusy(true)
+    setMessage('')
+    try {
+      const result = await api(
+        `/courses/${course.course.id}/students/${studentId}/recommendations/${gap.recommendation_id}/rematch`,
+        { method: 'POST' }
+      )
+      if (result.updated) reload()
+      else setMessage('仍未找到更多符合要求的练习，原推荐保持不变。')
+    } catch (error) {
+      setMessage((error as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="edu-stack">
+      <Notice>选题时没有匹配「{gap.concept_ids.map(label).join('、')}」的可用练习。请先检查审核状态、发布班级、作业时间和学生已做记录。</Notice>
+      {gap.details?.map((detail: D) => (
+        <div key={detail.concept_id} className="edu-stack">
+          <strong>{[label(detail.concept_id), levelNames[detail.difficulty],
+            detail.question_types.map((kind: string) => typeNames[kind]).join('或')].filter(Boolean).join(' · ')}</strong>
+          <p>{detail.requirement}</p>
+          <div><Button onClick={() => setSelected(selected === detail ? null : detail)}>
+            {selected === detail ? '收起备课' : '预填出题要求'}
+          </Button></div>
+        </div>
+      ))}
+      {selected && <Generator key={selected.concept_id} course={course} gap={selected} notify={setMessage} />}
+      {gap.recommendation_id ? (
+        <div className="edu-stack">
+          <p>审核通过、发布并布置给学生后，回到此处按原目标重新选题。此操作不会调用模型。</p>
+          <div><Button loading={busy} onClick={rematch}>重新匹配练习</Button></div>
+        </div>
+      ) : <Notice>历史推荐未保存练习需求，补题后需重新生成推荐。</Notice>}
+      {message && <Notice>{message}</Notice>}
+    </div>
   )
 }
 
@@ -2993,7 +3156,7 @@ function LearningState({
                     decision.student_id !== studentId ||
                     d.student_id !== studentId ||
                     (decision.profile_version_id !== d.profile_version_id &&
-                      !(decision.validated_profile_version_id && decision.validated_profile_version_id === d.profile_version_id) && !superseded)
+                      !superseded)
                   )
                     return (
                       <Notice>
@@ -3018,12 +3181,9 @@ function LearningState({
                         </Link>
                       </Notice>
                     )
-                  if (role === 'teacher' && decision.bank_gap) {
-                    const labels = decision.bank_gap.concept_ids.map((code: string) =>
-                      course.knowledge_points?.find((point: D) => point.code === code)?.label || code)
-                    return <Notice>本次推荐选题时，学生可做的练习中没有覆盖「{labels.join('、')}」的题目。
-                      请先检查现有练习的发布范围和作业时间。需要新题时，可到课程备课中补充，审核后发布并布置。</Notice>
-                  }
+                  if (teacher && decision.bank_gap)
+                    return <BankGap key={decision.bank_gap.recommendation_id || studentId}
+                      gap={decision.bank_gap} course={course} studentId={studentId} reload={rec.reload} />
                   if (decision.strategy === 'none')
                     return <Notice>{decision.reason || '暂无学习建议。'}</Notice>
                   if (decision.strategy === 'research_B' ||

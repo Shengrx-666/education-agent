@@ -309,7 +309,9 @@ async def get_course(db,actor,course_id):
             codes = list(json.loads(catalog.read_text(encoding='utf-8'))['concepts'])
             capabilities.append({'key':'generation_execute','status':'available','reason':'模型出题',
                                  'concept_codes':codes,'maximum_task_budget':rules['maximum_task_budget']})
-    return clean({'course':summary,'description':c['description'] or '', 'learnings':c['learnings'] or '', 'chapters':[],'classes':groups,'resources':resources,'bindings':bindings,'policy_version_id':policy['id'] if policy else None,'knowledge_points':await rows(db,'SELECT id,code,label,version FROM ea.knowledge_point WHERE course_id=:course AND org_id=:org ORDER BY code',course=course_id,org=actor.org_id),'capabilities':capabilities,'etag':course_etag(c)})
+    # 布置作业时沿用课程的成绩复核策略，提交时仍由服务端复核。
+    allow_review = bool(policy and policy_rules(policy)['allow_review'])
+    return clean({'allow_review':allow_review,'course':summary,'description':c['description'] or '', 'learnings':c['learnings'] or '', 'chapters':[],'classes':groups,'resources':resources,'bindings':bindings,'policy_version_id':policy['id'] if policy else None,'knowledge_points':await rows(db,'SELECT id,code,label,version FROM ea.knowledge_point WHERE course_id=:course AND org_id=:org ORDER BY code',course=course_id,org=actor.org_id),'capabilities':capabilities,'etag':course_etag(c)})
 
 
 async def binding_row(db,actor,binding_id,action=None):
@@ -499,7 +501,19 @@ async def recommendations(db,actor,course_id,student_id):
         student=student_id,profile=state['profile_version_id'])
     items=[]
     if r:
-        for item in await rows(db,'SELECT i.*,b.assignment_id,a.title FROM ea.recommendation_item i LEFT JOIN ea.assignment_binding b ON b.id=i.binding_id LEFT JOIN public.assignment a ON a.id=b.assignment_id WHERE recommendation_version_id=:id ORDER BY rank',id=r['id']):
+        # 课程规则回退也不能把试卷作为日常练习。
+        for item in await rows(db, """SELECT i.*,b.assignment_id,a.title
+                FROM ea.recommendation_item i
+                LEFT JOIN ea.assignment_binding b ON b.id=i.binding_id
+                LEFT JOIN public.assignment a ON a.id=b.assignment_id
+                JOIN ea.resource_version v ON v.id=COALESCE(b.resource_version_id,i.resource_version_id)
+                WHERE recommendation_version_id=:id
+                  AND COALESCE(v.source_manifest->>'resource_kind','exercise')='exercise'
+                  AND COALESCE(v.source_manifest->>'resource_purpose','practice')='practice'
+                  AND COALESCE(v.content->>'resource_purpose','practice')='practice'
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v.content->'questions') q
+                                  WHERE COALESCE(q->>'resource_purpose','practice')<>'practice')
+                ORDER BY rank""",id=r['id']):
             if item['binding_id']:
                 b=await binding_row(db,actor,item['binding_id'])
                 if b['status']!='assigned':continue
