@@ -79,3 +79,42 @@ PYTHONPATH=tests PYTHONDONTWRITEBYTECODE=1 python -B -m unittest test_profiling_
 ## 历史提交记录
 
 原作者记录为“200 项，`OK (skipped=3)`，其中新增 11 项”。这是修复前的历史自测记录，不等于 200 项全部执行通过，也不能证明完整功能或零回归。V2.1 本模块复核范围以以上 59 项和实际接线边界为准。
+
+---
+
+## V2.2 动态学生画像升级（2026-12-17）
+
+在既有 V2 在线画像基线上，本轮完成了动态学生画像全面升级：
+
+1. **混合题型与真实模型接入（DeepSeek）**：
+   - 新增 `profiling/mixed_analyzer.py`，并在 `demos/learnhouse-v2/integration/profiling_runner.py` 接入 `build_mixed_v2_evidence` 与 `run_mixed_online_profiling`，全面支持 `single_choice`（单选）、`boolean`（判断）、`short_answer`（简答）、`code_text`（Java 代码）等混合题型。
+   - 联合分析学生作答内容、逐题得分与教师评语，区分三类错误（**知识理解错误** / **粗心失误** / **格式与语法错误**）及具体错误子类，避免仅因分数或输出格式扣分误判为知识薄弱。
+   - 本地接入真实 DeepSeek API 时，在项目根目录创建 `.env`（已被 `.gitignore` 忽略，切勿提交密钥），配置 `ZZZ_BASE_URL=https://api.deepseek.com`、`ZZZ_MODEL=deepseek-chat`、`ZZZ_API_KEY=<你的密钥>`；在 V2 后端启用真实模型需显式配置环境变量 `EA_PROFILING_ENABLE_PAID=1` 与 `EA_PROFILING_ENV_FILE=<.env 的绝对路径>`（如需在本地 Demo 课直接触发真实模型，另加 `EA_PROFILING_ALLOW_DEMO_MODEL=1`）。
+2. **五维动态画像与两轮/改分变化**：
+   - `learning_state` 教师端返回完整五维画像 `profile_dimensions`（知识点掌握情况与分层 `mastery_tier`、具体错误类型分布、学习行为特征、近期表现、历史变化与 `version_diff_summary`），每项问题均可按 `evidence_id` 查回原题、作答、逐题得分与教师评语。
+   - 教师改分（`grade_corrected`）后自动重算并清理旧误判；同时生成标准冻结快照（`recommendation_input`）交给推荐模块消费。
+3. **情绪与学习动机主动采集入口**：
+   - 新增学生端接口 `POST /api/v1/education/courses/{course_id}/self-reports` 及前端表单（`EducationApp.tsx`），写入原生 `ea.evidence_event(source_type='observation', judgment_source='self_report')` 并刷新画像；未提交自报时严格保持 `unknown`，绝不从成绩猜测情绪。
+
+### V2.2 验证命令与实测结果
+
+在仓库根目录执行以下命令进行离线回归与 V2 集成验证（Windows PowerShell 需先设置 `PYTHONUTF8=1`）：
+
+```bash
+# 根目录全量单元测试
+python -B -m unittest discover -s tests -p "test_*.py" -v
+
+# LearnHouse V2 混合题型画像与推荐交接集成测试
+PYTHONPATH=demos/learnhouse-v2/integration:. python -B -m unittest \
+  demos/learnhouse-v2/integration/tests/test_profiling_runner.py \
+  demos/learnhouse-v2/integration/tests/test_mixed_profiling_v2.py \
+  demos/learnhouse-v2/integration/tests/test_recommendation_input.py \
+  demos/learnhouse-v2/integration/tests/test_generation_candidate.py \
+  demos/learnhouse-v2/integration/tests/test_resource_view_contract.py -v
+```
+
+- **离线回归**：根目录 267 项测试通过（3 项按预期跳过），V2 集成测试 36 项全部通过（含新增 `test_mixed_profiling_v2.py` 混合 4 题型、两轮对比、教师改分重算、情绪自报、学生 A/B/C 差异化及 OpenAPI Schema 校验）。
+- **真实 DeepSeek API 与 WSL2 PostgreSQL 14 实库端到端验收**：
+  - 在 WSL2 Ubuntu 中通过 `api-venv` 运行全部 20 个 V2 集成测试套件（165 项通过，21 项依赖 `pgserver` 的用例按预期跳过）；
+  - 基于真实 Docker PostgreSQL 14 容器与 FastAPI HTTP 接口（零 Mock 数据库/鉴权/触发器）完成了全链路验收：4 题型混合练习发布与布置、学生两轮提交与草稿保存、教师逐题评分、五维画像与三类错误分离落库、两轮对比（`overall_trend=improving`）、教师改分重算（`grade_corrected`）、学生情绪自报接口（422 非法枚举拦截、403 教师越权拦截、200 合法提交与 `Idempotency-Key` 幂等重放、`rebuild` 刷新与 `/evidence/{id}/content` 回溯）、学生端脱敏与越权拦截、真库直读推荐冻结快照校验，以及**真实 DeepSeek API 联调直写 PostgreSQL 14 真库**（`capability_status=connected`、`profiling_mode=model`，精准分离知识理解/粗心失误/格式错误各 1 处）。
+- **前端类型检查**：在 WSL2 Ubuntu 中对 `EducationApp.tsx` 执行 `tsc --noEmit` 检查，0 编译错误。

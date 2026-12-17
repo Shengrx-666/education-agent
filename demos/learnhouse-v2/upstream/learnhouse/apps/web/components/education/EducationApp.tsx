@@ -2751,7 +2751,13 @@ function LearningState({
     [support, setSupport] = useState(''),
     [busy, setBusy] = useState(false),
     [researchBusy, setResearchBusy] = useState(''),
-    [saved, setSaved] = useState(false)
+    [saved, setSaved] = useState(false),
+    [emotionState, setEmotionState] = useState('calm'),
+    [learningGoal, setLearningGoal] = useState('master_concept'),
+    [perceivedDiff, setPerceivedDiff] = useState('moderate'),
+    [selfNote, setSelfNote] = useState(''),
+    [selfBusy, setSelfBusy] = useState(false),
+    [selfSaved, setSelfSaved] = useState(false)
   const teacher = role === 'teacher'
   const evidencePanel = useId()
   const visibleEvidence: D[] = teacher
@@ -2861,6 +2867,30 @@ function LearningState({
       setBusy(false)
     }
   }
+  // 学生主动提交情绪与学习动机反馈（写入 observation 证据，不从成绩推断）。
+  async function submitSelfReport() {
+    setSelfBusy(true)
+    setError('')
+    setSelfSaved(false)
+    try {
+      await api(`/courses/${course.course.id}/self-reports`, {
+        method: 'POST',
+        body: {
+          emotion_state: emotionState,
+          learning_goal: learningGoal,
+          self_perceived_difficulty: perceivedDiff,
+          note_text: selfNote.trim() || undefined,
+        },
+      })
+      setSelfNote('')
+      setSelfSaved(true)
+      state.reload()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setSelfBusy(false)
+    }
+  }
   // 同时刷新画像与推荐，避免用新画像继续展示旧推荐。
   function refreshLearningData() {
     setEvidence(null)
@@ -2936,6 +2966,134 @@ function LearningState({
               />
             )}
           </Panel>
+          {teacher && d.profile_dimensions?.knowledge_mastery && (
+            <Panel padded>
+              <div className="edu-inline justify-between mb-4">
+                <h2>动态学生画像（五维分析）</h2>
+                <div className="edu-inline gap-2">
+                  {d.profile_dimensions.knowledge_mastery?.mastery_tier && (
+                    <StatusPill status="neutral">
+                      {d.profile_dimensions.knowledge_mastery.mastery_tier === 'weak_foundation'
+                        ? '基础薄弱'
+                        : d.profile_dimensions.knowledge_mastery.mastery_tier === 'needs_consolidation'
+                          ? '待巩固'
+                          : d.profile_dimensions.knowledge_mastery.mastery_tier === 'stable_basic'
+                            ? '基础稳定'
+                            : '待继续观察'}
+                    </StatusPill>
+                  )}
+                  {d.profile_dimensions.long_term_performance?.overall_trend && (
+                    <StatusPill status="neutral">
+                      趋势：
+                      {d.profile_dimensions.long_term_performance.overall_trend === 'improving'
+                        ? '持续进步'
+                        : d.profile_dimensions.long_term_performance.overall_trend === 'declining'
+                          ? '近期回落'
+                          : d.profile_dimensions.long_term_performance.overall_trend === 'stable'
+                            ? '表现稳定'
+                            : '尚待多轮对比'}
+                    </StatusPill>
+                  )}
+                </div>
+              </div>
+              <div className="edu-stack">
+                <div className="edu-list-row">
+                  <div>
+                    <h3>1. 知识点掌握情况</h3>
+                    <p>{d.profile_dimensions.knowledge_mastery.summary_text}</p>
+                  </div>
+                </div>
+                <div className="edu-list-row">
+                  <div>
+                    <h3>2. 具体错误类型分析</h3>
+                    <p>{d.profile_dimensions.error_patterns?.summary_text || '暂无错误模式记录。'}</p>
+                    {d.profile_dimensions.error_patterns?.by_category && (
+                      <p className="edu-small edu-muted">
+                        知识理解错误 {d.profile_dimensions.error_patterns.by_category.knowledge_misunderstanding || 0} 次 ·
+                        粗心失误 {d.profile_dimensions.error_patterns.by_category.careless_mistake || 0} 次 ·
+                        格式与语法错误 {d.profile_dimensions.error_patterns.by_category.format_or_syntax || 0} 次
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="edu-list-row">
+                  <div>
+                    <h3>3. 学习行为特征</h3>
+                    <p>{d.profile_dimensions.learning_behavior?.summary_text || '暂无学习行为统计。'}</p>
+                  </div>
+                </div>
+                <div className="edu-list-row">
+                  <div>
+                    <h3>4. 近期表现</h3>
+                    <p>{d.profile_dimensions.short_term_state?.summary_text || '暂无近期作答记录。'}</p>
+                  </div>
+                </div>
+                <div className="edu-list-row">
+                  <div>
+                    <h3>5. 历史变化与长期趋势</h3>
+                    <p>{d.profile_dimensions.long_term_performance?.summary_text || '暂无多轮变化记录。'}</p>
+                    {d.profile_dimensions.long_term_performance?.version_diff_summary && (
+                      <p className="edu-small edu-muted">
+                        版本对比：{d.profile_dimensions.long_term_performance.version_diff_summary}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {d.profile_dimensions.affect_and_motivation && (
+                  <div className="edu-list-row">
+                    <div>
+                      <h3>情绪与学习动机（学生主动自报）</h3>
+                      <p>{d.profile_dimensions.affect_and_motivation.summary_text}</p>
+                      {d.profile_dimensions.affect_and_motivation.latest_self_report?.note_text && (
+                        <p className="edu-small edu-muted">
+                          学生备注：{d.profile_dimensions.affect_and_motivation.latest_self_report.note_text}
+                        </p>
+                      )}
+                    </div>
+                    <div className="edu-inline gap-2">
+                      <StatusPill status="neutral">
+                        {d.profile_dimensions.affect_and_motivation.status === 'observed' ? '已采集自报' : '暂未采集'}
+                      </StatusPill>
+                      {d.profile_dimensions.affect_and_motivation.latest_self_report?.evidence_id &&
+                        allowed.has(d.profile_dimensions.affect_and_motivation.latest_self_report.evidence_id) && (
+                          <Button
+                            onClick={() =>
+                              seeEvidence(d.profile_dimensions.affect_and_motivation.latest_self_report.evidence_id)
+                            }
+                          >
+                            查看依据
+                          </Button>
+                        )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </Panel>
+          )}
+          {role === 'student' && d.student_profile_overview && Object.keys(d.student_profile_overview).length > 0 && (
+            <Panel padded>
+              <h2 className="mb-3">我的动态学习概览</h2>
+              <div className="edu-stack">
+                {d.student_profile_overview.knowledge_mastery_summary && (
+                  <p><strong>掌握情况：</strong>{d.student_profile_overview.knowledge_mastery_summary}</p>
+                )}
+                {d.student_profile_overview.error_patterns_summary && (
+                  <p><strong>错因提醒：</strong>{d.student_profile_overview.error_patterns_summary}</p>
+                )}
+                {d.student_profile_overview.short_term_summary && (
+                  <p><strong>近期表现：</strong>{d.student_profile_overview.short_term_summary}</p>
+                )}
+                {d.student_profile_overview.long_term_summary && (
+                  <p><strong>历史变化：</strong>{d.student_profile_overview.long_term_summary}</p>
+                )}
+                {d.student_profile_overview.affect_and_motivation?.summary_text && (
+                  <p className="edu-small edu-muted">
+                    <strong>情绪与动机记录：</strong>{d.student_profile_overview.affect_and_motivation.summary_text}
+                  </p>
+                )}
+              </div>
+            </Panel>
+          )}
           {progress.length > 0 && (
             <TeacherProgress points={progress} onEvidence={seeEvidence} />
           )}
@@ -2945,21 +3103,56 @@ function LearningState({
               {issues.map((iss: D, idx: number) => (
                 <div
                   className="edu-list-row"
-                  key={`${iss.evidence_id || idx}-${iss.concept_code || ''}`}
+                  key={`${iss.evidence_id || idx}-${iss.item_id || ''}-${iss.concept_code || ''}`}
                 >
                   <div>
-                    <h3>
-                      {iss.problem_title || 'Java 练习'} ·{' '}
-                      {course.knowledge_points?.find(
-                        (k: D) =>
-                          k.id === iss.knowledge_point_id ||
-                          k.code === iss.concept_code
-                      )?.label ||
-                        iss.concept_code ||
-                        ''}
-                    </h3>
+                    <div className="edu-inline gap-2">
+                      <h3>
+                        {iss.problem_title || '课程练习'}
+                        {iss.item_id ? ` · ${iss.item_id}` : ''} ·{' '}
+                        {course.knowledge_points?.find(
+                          (k: D) =>
+                            k.id === iss.knowledge_point_id ||
+                            k.code === iss.concept_code
+                        )?.label ||
+                          iss.concept_code ||
+                          ''}
+                      </h3>
+                      {iss.question_type && (
+                        <StatusPill status="neutral">
+                          {iss.question_type === 'single_choice'
+                            ? '单选题'
+                            : iss.question_type === 'multiple_choice'
+                              ? '多选题'
+                              : iss.question_type === 'boolean'
+                                ? '判断题'
+                                : iss.question_type === 'fill_in_blank'
+                                  ? '填空题'
+                                  : iss.question_type === 'short_answer'
+                                    ? '简答题'
+                                    : iss.question_type === 'code_text'
+                                      ? '代码题'
+                                      : iss.question_type}
+                        </StatusPill>
+                      )}
+                      {iss.error_category_label && iss.error_category !== 'none' && (
+                        <StatusPill status="neutral">{iss.error_category_label}</StatusPill>
+                      )}
+                      {iss.error_subtype_label && iss.error_subtype && iss.error_subtype !== 'none' && (
+                        <StatusPill status="neutral">{iss.error_subtype_label}</StatusPill>
+                      )}
+                    </div>
                     <p>{iss.issue_description}</p>
-                    {iss.effective_grade && (
+                    {iss.evidence_quote && (
+                      <p className="edu-small edu-muted">依据摘录：{iss.evidence_quote}</p>
+                    )}
+                    {iss.item_grade && (
+                      <p className="edu-small edu-muted">
+                        本题得分 {iss.item_grade.score} / {iss.item_grade.max_score}
+                        {iss.item_grade.feedback ? ` · 教师评语：${iss.item_grade.feedback}` : ''}
+                      </p>
+                    )}
+                    {!iss.item_grade && iss.effective_grade && (
                       <p className="edu-small edu-muted">
                         作业总分 {iss.effective_grade.score} / {iss.effective_grade.max_score}
                       </p>
@@ -3074,12 +3267,20 @@ function LearningState({
               <div className="edu-list-row" key={e.id}>
                 <div className="min-w-0 break-words">
                   <div className="edu-inline">
-                    <h3>{e.problem_title || '课程练习'}</h3>
+                    <h3>
+                      {e.source_type === 'observation'
+                        ? '学生情绪与学习动机自报'
+                        : e.problem_title || '课程练习'}
+                    </h3>
                     {showTrace && trace.evidence_ids.includes(e.id) && (
                       <StatusPill status="neutral">本次推荐依据</StatusPill>
                     )}
                   </div>
-                  <p>{e.summary_text || e.summary?.text || e.summary?.description || '已生效的作业成绩'}</p>
+                  <p>
+                    {e.source_type === 'observation'
+                      ? `情绪：${e.summary?.emotion_label || e.summary?.emotion_state || '未填写'} · 目标：${e.summary?.learning_goal_label || e.summary?.learning_goal || '未填写'}`
+                      : e.summary_text || e.summary?.text || e.summary?.description || '已生效的作业成绩'}
+                  </p>
                   <p>
                     {label(e.judgment_source)} · {label(e.provenance)} · {date(e.observed_at)}
                   </p>
@@ -3106,14 +3307,57 @@ function LearningState({
             ))}
             {evidence && allowed.has(evidence.evidence_id) && (
               <div className="mt-4 scroll-mt-20" id={evidencePanel} tabIndex={-1}>
-                <h3 className="mb-3">原题和作答</h3>
-                {evidence.question_content ? (
+                <h3 className="mb-3">
+                  {evidence.source_type === 'observation' ? '学生主动反馈详情' : '原题和作答'}
+                </h3>
+                {evidence.source_type === 'observation' && evidence.self_report ? (
+                  <Notice>
+                    <p>
+                      <strong>情绪状态：</strong>
+                      {evidence.self_report.emotion_label || evidence.self_report.emotion_state}
+                    </p>
+                    <p>
+                      <strong>学习目标：</strong>
+                      {evidence.self_report.learning_goal_label || evidence.self_report.learning_goal}
+                    </p>
+                    {evidence.self_report.self_perceived_difficulty && (
+                      <p>
+                        <strong>主观难度感受：</strong>
+                        {evidence.self_report.self_perceived_difficulty === 'easy'
+                          ? '偏简单'
+                          : evidence.self_report.self_perceived_difficulty === 'moderate'
+                            ? '难度适中'
+                            : evidence.self_report.self_perceived_difficulty === 'hard'
+                              ? '偏难'
+                              : evidence.self_report.self_perceived_difficulty}
+                      </p>
+                    )}
+                    {evidence.self_report.note_text && (
+                      <p>
+                        <strong>学生备注：</strong>
+                        {evidence.self_report.note_text}
+                      </p>
+                    )}
+                  </Notice>
+                ) : evidence.question_content ? (
                   <div className="edu-stack">
                     <Questions
                       content={evidence.question_content}
                       answers={evidence.answer_snapshot?.answers}
                       readOnly
                     />
+                    {Array.isArray(evidence.effective_grade?.item_scores) &&
+                      evidence.effective_grade.item_scores.length > 0 && (
+                        <Notice>
+                          <strong>逐题得分与评语</strong>
+                          {evidence.effective_grade.item_scores.map((it: D, i: number) => (
+                            <p key={it.item_id || it.question_id || i} className="edu-small">
+                              {it.item_id || it.question_id || `第 ${i + 1} 题`}：{it.score} / {it.maximum_score}
+                              {it.feedback ? ` · ${it.feedback}` : ''}
+                            </p>
+                          ))}
+                        </Notice>
+                      )}
                     {evidence.submission_id && (
                       <Link
                         className={buttonClass('secondary')}
@@ -3140,6 +3384,74 @@ function LearningState({
               </div>
             )}
           </Panel>}
+          {role === 'student' && (
+            <Panel padded>
+              <form
+                className="edu-form"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  submitSelfReport()
+                }}
+              >
+                <h2>学习情绪与动机主动反馈</h2>
+                <p className="edu-small edu-muted">
+                  你可以随时记录本次学习的状态和目标；系统不会仅凭成绩猜测你的情绪，只会参考你主动提交的反馈。
+                </p>
+                <Field label="当前学习情绪">
+                  <select
+                    className={INPUT}
+                    value={emotionState}
+                    onChange={(e) => setEmotionState(e.target.value)}
+                  >
+                    <option value="calm">专注平稳</option>
+                    <option value="confident">有信心</option>
+                    <option value="confused">略感困惑</option>
+                    <option value="frustrated">感到受挫</option>
+                    <option value="anxious">有点焦虑</option>
+                  </select>
+                </Field>
+                <Field label="当前学习目标">
+                  <select
+                    className={INPUT}
+                    value={learningGoal}
+                    onChange={(e) => setLearningGoal(e.target.value)}
+                  >
+                    <option value="master_concept">扎实掌握概念</option>
+                    <option value="fix_errors">攻克错题与边界</option>
+                    <option value="complete_task">顺利完成练习</option>
+                    <option value="exam_prep">准备阶段复习</option>
+                    <option value="need_teacher_help">需要老师辅导</option>
+                  </select>
+                </Field>
+                <Field label="主观难度感受">
+                  <select
+                    className={INPUT}
+                    value={perceivedDiff}
+                    onChange={(e) => setPerceivedDiff(e.target.value)}
+                  >
+                    <option value="easy">偏简单</option>
+                    <option value="moderate">难度适中</option>
+                    <option value="hard">偏难</option>
+                  </select>
+                </Field>
+                <Field label="补充说明（可选）">
+                  <textarea
+                    className={TEXTAREA}
+                    maxLength={300}
+                    value={selfNote}
+                    onChange={(e) => setSelfNote(e.target.value)}
+                    placeholder="例如：边界条件容易漏掉，希望多练几道 if-else 临界值题"
+                  />
+                </Field>
+                <div>
+                  <Button type="submit" loading={selfBusy}>
+                    提交情绪与动机反馈
+                  </Button>
+                </div>
+                {selfSaved && <Notice>已记录你的主动反馈，画像状态已同步更新。</Notice>}
+              </form>
+            </Panel>
+          )}
           {role === 'teacher' && (
             <Panel padded>
               <form

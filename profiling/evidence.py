@@ -4,7 +4,14 @@ from datetime import datetime, timezone
 import math
 from .run_store import fingerprint
 
-ALLOWED_EVIDENCE_KINDS = {'code_submission', 'boolean_choice', 'teacher_grade', 'tool_observation'}
+ALLOWED_EVIDENCE_KINDS = {
+    'code_submission',
+    'boolean_choice',
+    'mixed_submission',
+    'teacher_grade',
+    'tool_observation',
+    'self_report',
+}
 ALLOWED_LIFECYCLE_STATUSES = {'active', 'revoked', 'superseded'}
 ALLOWED_GRADE_STATUSES = {'effective', 'under_review', 'revoked'}
 

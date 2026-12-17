@@ -120,6 +120,9 @@ class _DummyDB:
         }
         self.submissions = {}
         self.evaluations = {}
+        self.attempts = {}
+        self.rubric_versions = {}
+        self.review_requests = []
         self.grade_revisions = []
         self.evidence_events = []
         self.task_runs = []
@@ -185,22 +188,43 @@ class _DummyDB:
                 ):
                     return _MappingResult([])
             ts = self._next_ts()
-            self.evidence_events.append({
+            is_obs = "'observation'" in sql
+            rec = {
                 "id": str(uuid4()),
                 "org_id": p["org"],
                 "course_id": p["course"],
                 "student_id": p["student"],
                 "knowledge_point_id": str(p["kp"]),
-                "grade_revision_id": str(p["grade"]),
-                "source_type": "effective_grade",
+                "grade_revision_id": None if is_obs else str(p["grade"]),
+                "source_type": "observation" if is_obs else "effective_grade",
                 "provenance": p["prov"],
-                "judgment_source": p["source"],
+                "judgment_source": "self_report" if is_obs else p["source"],
                 "source_event_key": p["key"],
                 "summary": json.loads(p["summary"]),
                 "observed_at": ts,
                 "created_at": ts,
-            })
-            return _MappingResult([])
+            }
+            self.evidence_events.append(rec)
+            return _MappingResult([{"id": rec["id"], "observed_at": ts}] if "RETURNING" in sql else [])
+        if "FROM ea.evidence_event" in sql and "source_type='observation'" in sql:
+            hit = [
+                e for e in sorted(self.evidence_events, key=lambda x: x["created_at"])
+                if e["org_id"] == p["org"]
+                and e["course_id"] == p["course"]
+                and e["student_id"] == p["student"]
+                and e["source_type"] == "observation"
+                and e["judgment_source"] == "self_report"
+            ]
+            return _MappingResult(hit)
+        if "FROM ea.evidence_event WHERE org_id=:org AND source_event_key=:key" in sql:
+            hit = [
+                {"id": e["id"], "observed_at": e["observed_at"]}
+                for e in self.evidence_events
+                if e["org_id"] == p["org"]
+                and e["source_event_key"] == p["key"]
+                and str(e["knowledge_point_id"]) == str(p["kp"])
+            ]
+            return _MappingResult(hit[:1])
         if "FROM ea.evidence_event e JOIN ea.grade_revision g" in sql:
             eff_by_id = {str(g["id"]): g for g in self._effective_grades(p["org"], p["course"], p["student"])}
             joined = []
@@ -230,8 +254,25 @@ class _DummyDB:
         if "FROM ea.submission s JOIN ea.attempt a" in sql:
             row = self.submissions.get(str(p["id"]))
             return _MappingResult([row] if row else [])
+        if "FROM ea.submission WHERE org_id=:org" in sql:
+            rows_s = list(self.submissions.values())
+            return _MappingResult([{"provenance": rows_s[-1].get("provenance", "demo")}] if rows_s else [])
+        if "FROM ea.attempt WHERE id=:id" in sql:
+            row = self.attempts.get(str(p["id"]))
+            return _MappingResult([row] if row else [])
+        if "FROM ea.rubric_version WHERE id=:id" in sql:
+            row = self.rubric_versions.get(str(p["id"]))
+            return _MappingResult([row] if row else [])
+        if "FROM ea.review_request WHERE org_id=:org" in sql:
+            hit = [
+                r for r in self.review_requests
+                if r.get("org_id") == p["org"]
+                and r.get("course_id") == p["course"]
+                and r.get("student_id") == p["student"]
+            ]
+            return _MappingResult(hit)
         if "INSERT INTO ea.task_run" in sql:
-            self.task_runs.append({"id": p["id"], "operation": p["op"], "idempotency_key": p["key"]})
+            self.task_runs.append({"id": p["id"], "operation": p.get("op", "profile_update"), "idempotency_key": p["key"]})
             return _MappingResult([])
         if "INSERT INTO ea.profile_version" in sql:
             self.profile_versions.append({
@@ -241,9 +282,9 @@ class _DummyDB:
                 "student_id": p["student"],
                 "version": p["version"],
                 "previous_version_id": p["previous"],
-                "trigger_type": p["trigger"],
+                "trigger_type": p.get("trigger", "rebuild"),
                 "trigger_event_key": p["key"],
-                "trigger_grade_id": p["grade"],
+                "trigger_grade_id": p.get("grade"),
                 "task_id": p["task"],
                 "method_kind": p["mk"],
                 "capability_status": p["cs"],
@@ -258,7 +299,7 @@ class _DummyDB:
             self.recommendations.append({"id": p["id"], "profile_version_id": p["profile"], "state": p["state"]})
             return _MappingResult([])
         if "INSERT INTO ea.outbox_event" in sql:
-            self.outbox.append({"grade_revision_id": p["grade"], "payload": json.loads(p["payload"])})
+            self.outbox.append({"grade_revision_id": p.get("grade"), "payload": json.loads(p["payload"])})
             return _MappingResult([])
         if "FROM ea.grade_revision g JOIN ea.evaluation e" in sql:
             eff = self._effective_grades(p["org"], p["course"], p["student"])

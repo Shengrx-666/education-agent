@@ -42,6 +42,12 @@ def _validate_current_profile(profile, student_id):
 
 # 从模型观察中整理可回查的明确问题，不把 Unknown 伪装成问题结论。
 def _exposed_issues(profile):
+    precomputed = profile.get('exposed_issues')
+    if isinstance(precomputed, list) and precomputed and all(
+        isinstance(x, dict) and x.get('concept_code') and (x.get('record_id') or x.get('evidence_id'))
+        for x in precomputed
+    ):
+        return deepcopy(precomputed)
     evidence = {
         row.get('record_id'): row
         for row in profile.get('evidence', [])
@@ -65,6 +71,9 @@ def _exposed_issues(profile):
             'model_id': observation.get('model_id') or profile.get('model_id'),
             'prompt_version': profile.get('prompt_version'),
         }
+        for extra_key in ('item_id', 'question_type', 'source_difficulty', 'error_category', 'error_subtype', 'evidence_quote', 'item_grade'):
+            if extra_key in observation:
+                item[extra_key] = deepcopy(observation[extra_key])
         issues.append(item)
     return issues
 
