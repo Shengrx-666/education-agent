@@ -1,6 +1,6 @@
 """Offline drafts for the Java conditionals teaching text. No Java execution."""
 
-from generation.assessment import slots
+from generation.assessment import item_plan
 
 _RELATION = "关系表达式比较两个兼容的值，结果是 boolean 类型的 true 或 false。Java 使用 ==、!=、>、<、>= 和 <=。"
 _LOGIC = "&& 表示两个条件都为真时结果为真；|| 表示至少一个条件为真时结果为真；! 取反。"
@@ -114,9 +114,9 @@ def build_templates(plan, targets, text):
         raise ValueError("离线模板仅支持 Java 布尔表达式与条件分支。")
     concepts = sorted(targets)
     items = []
-    for index, (item_type, _) in enumerate(slots(plan)):
+    for index, spec in enumerate(item_plan(plan)):
         concept = concepts[index % len(concepts)]
-        item = _draft(concept, plan["difficulty"], index, item_type)
+        item = _draft(concept, spec["difficulty"], index, spec["type"])
         if not isinstance(text, str) or item["quote"] not in text:
             raise ValueError("资料中缺少对应的教材原文，请选择 Java 条件与逻辑课程资料。")
         items.append(item)

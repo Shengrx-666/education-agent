@@ -213,6 +213,29 @@ class ResearchAdapterTests(unittest.TestCase):
         self.current = CurrentContext(4, 2, False)
         self.assert_code("CONTEXT_REVOKED", self.run_paid)
 
+    def test_abnormal_exit_with_pending_request_blocks_replay(self):
+        import sqlite3
+
+        def incomplete_run():
+            output = self.root / "private" / self.job.job_id / "output"
+            output.mkdir()
+            db = sqlite3.connect(output / "checkpoint.sqlite3")
+            try:
+                with db:
+                    db.execute("CREATE TABLE state (id INTEGER PRIMARY KEY, body TEXT)")
+                    db.execute("CREATE TABLE events (seq INTEGER PRIMARY KEY, body TEXT)")
+                    db.execute("INSERT INTO state VALUES (1, ?)",
+                               (json.dumps({"attempts": [{"status": "sent"}]}),))
+            finally:
+                db.close()
+
+        self.fake.callback = incomplete_run
+        self.fake.returncode = 1
+        result = self.run_paid()
+        self.assertEqual((result.status, result.error_code), ("unknown", "JOB_OUTCOME_UNKNOWN"))
+        self.assertEqual(self.run_paid(), result)
+        self.assertEqual(len(self.fake.calls), 1)
+
     def test_upstream_error_does_not_leak_stderr(self):
         self.fake.returncode = 1
         result = self.run_paid()

@@ -7,7 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -28,9 +28,12 @@ BINDING_TITLE_SQL = """CASE WHEN ab.rules_snapshot->>'title' ~ '^验收演示 .+
     ELSE COALESCE(ab.rules_snapshot->>'title', a.title, v.content->>'title') END"""
 
 
-def visible_content(content, actor):
+def visible_content(content, actor, *, attempted=False):
     if actor.role == 'student' and content:
         visible = {**content, 'source_refs': []}
+        plan = content.get('assessment') or {}
+        if not attempted and (plan.get('kind') == 'exam' or plan.get('duration_minutes')):
+            return {**visible, 'body_text': '', 'questions': []}
         if 'questions' in content:
             visible['questions'] = [{k:v for k,v in q.items() if k != 'source_locator'}
                                     for q in content['questions']]
@@ -198,6 +201,8 @@ async def courses(db,actor):
             JOIN ea.publication_event pub ON pub.id=ab.publication_event_id
             LEFT JOIN ea.resubmission_grant g ON g.id=a.resubmission_grant_id AND g.recipient_id=rec.id
             WHERE a.org_id=:org AND a.student_id=:student AND a.status='draft' AND ab.status='assigned'
+              AND (COALESCE((ab.rules_snapshot->>'duration_minutes')::integer, 0)=0
+                   OR clock_timestamp() < a.created_at + (ab.rules_snapshot->>'duration_minutes')::integer * interval '1 minute')
               AND (CAST(:allowed AS jsonb)->CAST(ab.course_id AS text)) @> jsonb_build_array(ab.usergroup_id)
               AND r.archived_at IS NULL AND pub.action='publish' AND NOT EXISTS (
                   SELECT 1 FROM ea.publication_event newer WHERE newer.resource_version_id=v.id
@@ -316,10 +321,32 @@ async def get_course(db,actor,course_id):
     return clean({'course':summary,'description':c['description'] or '', 'learnings':c['learnings'] or '', 'chapters':[],'classes':groups,'resources':resources,'bindings':bindings,'policy_version_id':policy['id'] if policy else None,'knowledge_points':await rows(db,'SELECT id,code,label,version FROM ea.knowledge_point WHERE course_id=:course AND org_id=:org ORDER BY code',course=course_id,org=actor.org_id),'capabilities':capabilities,'etag':course_etag(c)})
 
 
+def binding_settings(content, data):
+    plan = content.get('assessment') or {}
+    exam = plan.get('kind') == 'exam'
+    minutes = plan.get('duration_minutes', 0)
+    if exam and (data['max_attempts'] != 1 or data['answer_release'] != 'after_due'):
+        fail('INVALID_EXAM_RULES', 422, '考试仅允许一次作答，答案统一在截止后开放')
+    return {'duration_minutes': (minutes or 90) if exam else minutes,
+            'answer_release': data['answer_release'], 'exam': exam}
+
+
+def attempt_deadline(binding, attempt):
+    minutes = binding['rules_snapshot'].get('duration_minutes', 0)
+    if minutes:
+        return min(attempt['grant_end'] or binding['due_at'],
+                   attempt['created_at'] + timedelta(minutes=minutes))
+
+
+def check_deadline(deadline, now):
+    if deadline and now >= deadline:
+        fail('ATTEMPT_EXPIRED', 409, '本次作答时间已到，不能继续保存或提交')
+
+
 async def binding_row(db,actor,binding_id,action=None):
     b=must(await one(db,f"""SELECT ab.*, {BINDING_TITLE_SQL} AS title,
         COALESCE(NULLIF(ab.rules_snapshot->>'description','真实 API 验收创建；仅含合成演示数据。'),a.description) AS description,
-        r.criteria,r.maximum_score,v.content,v.restricted_content
+        r.criteria,r.maximum_score,v.content,v.restricted_content,clock_timestamp() AS checked_at
         FROM ea.assignment_binding ab JOIN public.assignment a ON a.id=ab.assignment_id
         JOIN ea.rubric_version r ON r.id=ab.rubric_version_id JOIN ea.resource_version v ON v.id=ab.resource_version_id
         WHERE ab.id=:id AND ab.org_id=:org""",id=binding_id,org=actor.org_id))
@@ -348,11 +375,21 @@ async def list_bindings(db,actor,course_id):
 async def get_binding(db,actor,binding_id):
     b=await binding_row(db,actor,binding_id)
     result={k:b[k] for k in ['id','assignment_id','org_id','course_id','version','title','description','resource_version_id','rubric_version_id','policy_version_id','publication_event_id','usergroup_id','opens_at','due_at','max_attempts','answer_release','allow_review','status']}
+    settings=b['rules_snapshot']
+    result['duration_minutes']=settings.get('duration_minutes',0)
+    result['answer_release']=settings.get('answer_release',b['answer_release'])
     result.update(binding_id=b['id'],recipient=None,own_submission_ids=[],grading_criteria=b['criteria'],maximum_score=b['maximum_score'],question_content=visible_content(b['content'],actor),etag=binding_etag(b))
     if actor.role=='student':
         rec=must(await one(db,'SELECT id,binding_id,student_id,usergroup_id FROM ea.assignment_recipient WHERE binding_id=:id AND student_id=:u',id=binding_id,u=actor.user_id))
         rec['active_grants']=await rows(db,'SELECT id,grant_kind,starts_at,expires_at,allowed_attempts FROM ea.resubmission_grant WHERE recipient_id=:id AND revoked_at IS NULL AND starts_at<=now() AND expires_at>now()',id=rec['id'])
-        rec['attempts']=await rows(db,'SELECT id,attempt_no,status,draft_revision FROM ea.attempt WHERE recipient_id=:id ORDER BY attempt_no',id=rec['id'])
+        rec['attempts']=await rows(db,"""SELECT a.id,a.attempt_no,a.status,a.draft_revision,
+            a.created_at,g.expires_at grant_end FROM ea.attempt a
+            LEFT JOIN ea.resubmission_grant g ON g.id=a.resubmission_grant_id
+            WHERE a.recipient_id=:id ORDER BY a.attempt_no""",id=rec['id'])
+        for attempt in rec['attempts']:
+            deadline=attempt_deadline(b,attempt)
+            if deadline:attempt['expires_at']=deadline
+            del attempt['created_at'],attempt['grant_end']
         result['recipient']=rec
         # A withdrawn publication cannot reveal new assignment content. Existing
         # attempts retain their immutable question snapshot for historical use.
@@ -365,12 +402,15 @@ async def get_binding(db,actor,binding_id):
         sub=await rows(db,'SELECT s.id FROM ea.submission s JOIN ea.attempt a ON a.id=s.attempt_id WHERE a.binding_id=:b AND s.student_id=:u ORDER BY accepted_at',b=binding_id,u=actor.user_id)
         result['own_submission_ids']=[s['id'] for s in sub]
         if result.get('content_access')=='withdrawn':pass
-        elif b['answer_release']=='after_due' and datetime.now(timezone.utc)>=b['due_at']:
+        elif result['answer_release']=='after_due' and b['checked_at']>=b['due_at']:
             result['answer_key']=b['restricted_content']
-        elif b['answer_release']=='after_effective' and sub:
+        elif result['answer_release']=='after_submit' and sub:
+            result['answer_key']=b['restricted_content']
+        elif result['answer_release']=='after_effective' and sub:
             effective=await one(db,'SELECT g.id FROM ea.grade_revision g JOIN ea.submission s ON s.id=g.submission_id JOIN ea.attempt a ON a.id=s.attempt_id WHERE a.binding_id=:b AND s.student_id=:u LIMIT 1',b=binding_id,u=actor.user_id)
             if effective:result['answer_key']=b['restricted_content']
         if result.get('answer_key'):
+            result['question_content']=visible_content(b['content'],actor,attempted=True)
             result['answer_key'] = {'answers': result['answer_key'].get('answers', []), 'grading_notes': ''}
     elif actor.role=='teacher':
         await require_course(db,actor,b['course_id'],action='task.manage',class_id=b['usergroup_id'])
@@ -380,9 +420,14 @@ async def get_binding(db,actor,binding_id):
 
 
 async def attempt_row(db,actor,attempt_id,lock=False):
-    a=must(await one(db,'SELECT * FROM ea.attempt WHERE id=:id AND org_id=:org'+(' FOR UPDATE' if lock else ''),id=attempt_id,org=actor.org_id))
+    a=must(await one(db,"""SELECT a.*,g.expires_at grant_end FROM ea.attempt a
+        LEFT JOIN ea.resubmission_grant g ON g.id=a.resubmission_grant_id
+        WHERE a.id=:id AND a.org_id=:org"""+(' FOR UPDATE OF a' if lock else ''),id=attempt_id,org=actor.org_id))
     if actor.role!='student' or a['student_id']!=actor.user_id:fail('SCOPE_DENIED',403,'草稿仅本人可见')
-    await binding_row(db,actor,a['binding_id'])
+    binding=await binding_row(db,actor,a['binding_id'])
+    a['expires_at']=attempt_deadline(binding,a)
+    if a['status'] in ('draft','abandoned'):
+        check_deadline(a['expires_at'],binding['checked_at'])
     return a
 
 
@@ -390,7 +435,8 @@ async def get_attempt(db,actor,attempt_id):
     a=await attempt_row(db,actor,attempt_id)
     v=must(await one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=a['resource_version_id']))
     result={k:a[k] for k in ['id','binding_id','recipient_id','student_id','attempt_no','resource_version_id','rubric_version_id','status','draft','draft_revision','resubmission_grant_id','updated_at']}
-    result.update(question_content=visible_content(v['content'],actor),draft_hash=digest(a['draft']),etag=etag(a['draft_revision']))
+    if a['expires_at']:result['expires_at']=a['expires_at']
+    result.update(question_content=visible_content(v['content'],actor,attempted=True),draft_hash=digest(a['draft']),etag=etag(a['draft_revision']))
     return clean(result)
 
 
@@ -412,13 +458,48 @@ async def review_view(db,review_id):
     return clean(row)
 
 
+async def record_draft_edits(db, actor, a, draft):
+    def values(document):
+        return {x['item_id']: x['value'] for x in (document or {}).get('answers', [])}
+    old, new = values(a['draft']), values(draft)
+    changed = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+    await execute(db, """INSERT INTO ea.audit_event
+        (org_id,course_id,actor_id,action,target_type,target_id,request_id,reason_code,metadata)
+        VALUES(:org,:course,:actor,'assessment.draft','attempt',:id,:request,'USER_COMMAND',CAST(:payload AS jsonb))""",
+        org=actor.org_id, course=a['course_id'], actor=actor.principal_id, id=str(a['id']),
+        request=str(uuid4()), payload=canonical(dict(revision=a['draft_revision']+1, changed_items=changed)))
+
+
+async def teacher_evidence(db, actor, s, questions):
+    attempt = must(await one(db, 'SELECT attempt_no FROM ea.attempt WHERE id=:id', id=s['attempt_id']))
+    edits = await rows(db, """SELECT metadata->'revision' revision, metadata->'changed_items' changed_items,
+        created_at AS at FROM ea.audit_event WHERE org_id=:org AND course_id=:course
+        AND action='assessment.draft' AND target_type='attempt' AND target_id=:id ORDER BY id""",
+        org=actor.org_id, course=s['course_id'], id=str(s['attempt_id']))
+    key = must(await one(db, 'SELECT restricted_content FROM ea.resource_version WHERE id=:id', id=s['resource_version_id']))
+    expected = {x['item_id']:x['value'] for x in (key['restricted_content'] or {}).get('answers', [])}
+    answers = {x['item_id']:x['value'] for x in s['answer_snapshot']['answers']}
+    items = []
+    for q in questions:
+        k = q['item_id']
+        item = dict(item_id=k, type=q['type'], knowledge_point_ids=q.get('knowledge_point_ids', []),
+                    selected=answers.get(k), rubric=q.get('rubric'))
+        if q['type'] in ('single_choice','boolean') and k in expected:
+            item['correct'] = answers.get(k) == expected[k]
+            if not item['correct'] and q['type']=='single_choice':
+                item['wrong_option'] = answers.get(k)
+        items.append(item)
+    return dict(attempt_no=attempt['attempt_no'], submitted_at=s['accepted_at'], edits=edits, items=items)
+
+
 async def get_submission(db,actor,submission_id):
     s=await submission_row(db,actor,submission_id)
     history=await grades(db,submission_id);current=history[0] if history else None
     receipt={k:s[k] for k in ['attempt_id','receipt_id','student_id','accepted_at','provenance']};receipt.update(submission_id=s['id'],evaluation_state='effective' if current else 'needs_teacher',etag=etag(current['revision'] if current else 0))
     v=await one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=s['resource_version_id'])
-    result={'receipt':receipt,'binding_id':s['binding_id'],'course_id':s['course_id'],'recipient_id':s['recipient_id'],'answer_snapshot':s['answer_snapshot'],'question_content':visible_content(v['content'],actor),'resource_version_id':s['resource_version_id'],'rubric_version_id':s['rubric_version_id'],'effective_grade':current,'grade_history':history,'reviews':await rows(db,'SELECT id,grade_revision_id,request_text,status,resolution,resolved_revision_id,created_at FROM ea.review_request WHERE submission_id=:id ORDER BY created_at DESC',id=submission_id),'pipeline':{'evaluation':'effective' if current else 'needs_teacher','profile':'ready' if current else 'not_connected','recommendation':'ready' if current else 'not_connected'},'etag':receipt['etag']}
+    result={'receipt':receipt,'binding_id':s['binding_id'],'course_id':s['course_id'],'recipient_id':s['recipient_id'],'answer_snapshot':s['answer_snapshot'],'question_content':visible_content(v['content'],actor,attempted=True),'resource_version_id':s['resource_version_id'],'rubric_version_id':s['rubric_version_id'],'effective_grade':current,'grade_history':history,'reviews':await rows(db,'SELECT id,grade_revision_id,request_text,status,resolution,resolved_revision_id,created_at FROM ea.review_request WHERE submission_id=:id ORDER BY created_at DESC',id=submission_id),'pipeline':{'evaluation':'effective' if current else 'needs_teacher','profile':'ready' if current else 'not_connected','recommendation':'ready' if current else 'not_connected'},'etag':receipt['etag']}
     if actor.role=='teacher':
+        result['teacher_evidence'] = await teacher_evidence(db, actor, s, v['content'].get('questions', []))
         result['candidate_evaluations']=await rows(db,"SELECT id,submission_id,source,outcome,score,maximum_score,details->'item_scores' item_scores,feedback->>'text' feedback,producer_version,created_at FROM ea.evaluation WHERE submission_id=:id ORDER BY created_at DESC",id=submission_id)
     result['reviews']=[await review_view(db,r['id']) for r in result['reviews']]
     if current:
@@ -506,7 +587,7 @@ async def recommendations(db,actor,course_id,student_id):
         for item in await rows(db,'SELECT i.*,b.assignment_id,a.title FROM ea.recommendation_item i LEFT JOIN ea.assignment_binding b ON b.id=i.binding_id LEFT JOIN public.assignment a ON a.id=b.assignment_id WHERE recommendation_version_id=:id ORDER BY rank',id=r['id']):
             if item['binding_id']:
                 b=await binding_row(db,actor,item['binding_id'])
-                if b['status']!='assigned':continue
+                if b['status']!='assigned' or (b.get('content') or {}).get('assessment',{}).get('kind')=='exam':continue
                 current=await one(db,'SELECT action FROM ea.publication_event WHERE resource_version_id=:v AND usergroup_id=:g ORDER BY event_no DESC LIMIT 1',v=b['resource_version_id'],g=b['usergroup_id'])
                 if not current or current['action']!='publish':continue
                 item['title'] = b['title']
@@ -718,7 +799,7 @@ async def project_grade(db,actor,submission,grade):
 
     await execute(db,"INSERT INTO ea.task_run(id,org_id,course_id,requested_by,operation,idempotency_key,input_hash,input_refs,result_refs,status,attempt_count,max_attempts,completed_at) VALUES(:id,:org,:course,:actor,:op,:key,:hash,CAST(:input AS jsonb),CAST(:result AS jsonb),'succeeded',1,1,now())",id=task,org=org,course=course,actor=actor.service_id,op=task_op,key=event_key,hash=digest(manifest),input=canonical({'grade_revision_id':grade['id'],'method_kind':method_kind}),result=canonical({'profile_version_id':profile}))
     await execute(db,"INSERT INTO ea.profile_version(id,org_id,course_id,student_id,version,previous_version_id,trigger_type,trigger_event_key,trigger_grade_id,task_id,method_kind,capability_status,method_version,provenance,evidence_manifest,states,research_fields,input_hash) VALUES(:id,:org,:course,:student,:version,:previous,:trigger,:key,:grade,:task,:mk,:cs,:mv,:prov,CAST(:evidence AS jsonb),CAST(:states AS jsonb),CAST(:rf AS jsonb),:hash)",id=profile,org=org,course=course,student=student,version=previous['version']+1 if previous else 1,previous=previous['id'] if previous else None,trigger='grade_corrected' if grade['revision']>1 else 'grade_effective',key=event_key,grade=grade['id'],task=task,mk=method_kind,cs=cap_status,mv=method_version,prov=prof_provenance,evidence=canonical(manifest),states=canonical(states),rf=research_fields_json,hash=digest({'manifest':manifest,'states':states,'method':method_version}))
-    next_binding=await one(db,"SELECT b.id,r.id recipient_id FROM ea.assignment_binding b JOIN ea.assignment_recipient r ON r.binding_id=b.id WHERE b.org_id=:org AND b.course_id=:course AND r.student_id=:student AND b.status='assigned' AND b.due_at>now() AND NOT EXISTS(SELECT 1 FROM ea.attempt a JOIN ea.submission s ON s.attempt_id=a.id WHERE a.recipient_id=r.id) ORDER BY b.due_at,b.created_at LIMIT 1",org=org,course=course,student=student)
+    next_binding=await one(db,"SELECT b.id,r.id recipient_id FROM ea.assignment_binding b JOIN ea.assignment_recipient r ON r.binding_id=b.id JOIN ea.resource_version v ON v.id=b.resource_version_id WHERE (v.content->'assessment'->>'kind') IS DISTINCT FROM 'exam' AND b.org_id=:org AND b.course_id=:course AND r.student_id=:student AND b.status='assigned' AND b.due_at>now() AND NOT EXISTS(SELECT 1 FROM ea.attempt a JOIN ea.submission s ON s.attempt_id=a.id WHERE a.recipient_id=r.id) ORDER BY b.due_at,b.created_at LIMIT 1",org=org,course=course,student=student)
     rec=str(uuid4());can_recommend=bool(next_binding and ev)
     await execute(db,"INSERT INTO ea.recommendation_version(id,org_id,course_id,student_id,profile_version_id,method_version,task_id,provenance,state,reason) VALUES(:id,:org,:course,:student,:profile,'course-deadline-rule-v1',:task,:prov,:state,:reason)",id=rec,org=org,course=course,student=student,profile=profile,task=task,prov=prof_provenance,state='ready' if can_recommend else 'no_content',reason='按课程待交任务及截止时间排序；此为课程规则，不是正式B推荐' if can_recommend else '当前没有新的待交任务，可查看反馈或申请订正')
     if can_recommend:

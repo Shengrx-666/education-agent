@@ -120,7 +120,8 @@ class GenerationCandidateTests(unittest.TestCase):
                                        source_text="课程材料包含边界判断", source_id="source-v1",
                                        source_hash="source-sha", source_kind="course_material" if course_kind else "real_student",
                                        course_id="course" if course_kind else None, resource_kind=course_kind or "exercise",
-                                       difficulty_label="基础" if course_kind else None, assessment=assessment)
+                                       difficulty_label="基础" if course_kind else None, assessment=assessment,
+                                       prior_prompts=("说明短路求值的作用",) if assessment else ())
         config = self.storage / "mock.env"
         config.write_text("ZZZ_API_KEY=FAKE\nZZZ_BASE_URL=https://offline.invalid\nZZZ_MODEL=offline-model\n"
                           "ZZZ_MAX_CALLS=1\nZZZ_GENERATION_MAX_CALLS=8\n")
@@ -135,12 +136,22 @@ class GenerationCandidateTests(unittest.TestCase):
             prompts.append(messages[0]["content"])
             stage = "review_question" if job["candidate"] is not None else "generate_question"
             output = responses.complete_validated(stage, messages, lambda _: None)
+            if assessment:
+                self.assertEqual(job["request"]["prior_prompts"], ["说明短路求值的作用"])
+                self.assertIn("prior_prompts", messages[0]["content"])
             if assessment and stage == "generate_question":
                 self.assertEqual(job["request"]["assessment"], assessment)
                 fields = dict(concept="java.condition", quote="边界判断", rationale="阈值处成立")
                 output = dict(outcome="question", items=[
                     dict(type="boolean", prompt="0 <= 0 是否成立？", answer=True, **fields),
                     dict(type="code_text", prompt=output["statement"] + output["samples"][0]["output"], answer=output["reference_code"], **fields)])
+            if assessment and len(requests) == 1:
+                output["items"][0]["prompt"] = "说明短路求值的作用"
+            if assessment and len(requests) == 2:
+                for check in output["checks"]:
+                    check["status"] = "pass"
+            if assessment and len(requests) == 3:
+                self.assertIn("duplicate", job["revision_feedback"])
             self.assertTrue(payload["stream"])
             serialized = json.dumps(output)
             if stage == "generate_question":

@@ -151,6 +151,12 @@ class Acceptance:
                 "policy_version_id": self.course["policy_id"], "publication_event_id": publication,
                 "usergroup_id": self.course["class_id"], "opens_at": (now - timedelta(minutes=5)).isoformat(),
                 "due_at": (now + timedelta(days=7)).isoformat(), "max_attempts": 2, "answer_release": "after_effective", "allow_review": True}
+        if label == "exam":
+            self.call("exam rejects practice rules", "teacher_a", "POST", f'/courses/{self.course["id"]}/bindings',
+                      body, etag=course["etag"], key=self.key(), expected=422, code="INVALID_EXAM_RULES")
+            body.update(max_attempts=1, answer_release="after_due")
+        elif label == "exercise":
+            body.update(answer_release="after_submit")
         result = self.call("create " + label + " assignment", "teacher_a", "POST", f'/courses/{self.course["id"]}/bindings', body, etag=course["etag"], key=self.key())
         self.objects[label + "_binding_id"] = result["id"]
         return result

@@ -38,6 +38,29 @@ OUTPUTS = {"generate": ("generation.json",), "profile": ("profile.json",),
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 
 
+def _unknown_generation(output):
+    """Consult the authoritative checkpoint after a generation process exits abnormally."""
+    checkpoint = output / "checkpoint.sqlite3"
+    if output.is_symlink() or checkpoint.is_symlink():
+        return True
+    if not checkpoint.is_file():
+        # The CLI creates the checkpoint before it can send its first request.
+        return False
+    try:
+        from profiling.run_store import RunStore
+        attempts = RunStore.inspect(output, full=True)["attempts"]
+        for attempt in attempts:
+            if attempt["status"] in ("sent", "unknown"):
+                return True
+            if attempt["status"] == "failed":
+                # A timeout or broken connection may have reached the provider.
+                if not any(e["type"] == "HTTPError" for e in attempt.get("error", [])):
+                    return True
+        return False
+    except (ImportError, OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        return True
+
+
 class AdapterError(ValueError):
     """Stable public error code, never raw upstream exception text."""
 
@@ -111,9 +134,12 @@ class Snapshot:
     course_id: Optional[str] = None
     resource_kind: str = "exercise"
     assessment: Optional[dict] = None
+    prior_prompts: tuple[str, ...] = ()
 
     def identity_fields(self):
         fields = asdict(self)
+        if not self.prior_prompts:
+            del fields["prior_prompts"]
         if self.assessment is None:
             del fields["assessment"]
         if self.course_id is None:
@@ -129,7 +155,7 @@ class Snapshot:
         _require({"student_id", "catalog", "allowed_concept_ids", "source_kind"} <= set(data),
                  "INCOMPLETE_SNAPSHOT")
         copied = json.loads(json.dumps(dict(data), allow_nan=False))
-        for key in ("allowed_concept_ids", "target_concept_ids", "goal_concept_ids", "requirements", "records"):
+        for key in ("allowed_concept_ids", "target_concept_ids", "goal_concept_ids", "requirements", "records", "prior_prompts"):
             if key in copied:
                 _require(isinstance(copied[key], list), "INVALID_SNAPSHOT_ARRAY")
                 copied[key] = tuple(copied[key])
@@ -222,6 +248,10 @@ class ResearchAdapter:
         _require(type(job.epoch) is int and type(job.expected_version) is int
                  and job.epoch >= 0 and job.expected_version >= 0, "INVALID_CONTEXT_VERSION")
         _require(operation in principal.operations, "OUTSIDE_TRUSTED_SCOPE")
+        if snapshot.prior_prompts:
+            _require(snapshot.assessment is not None and len(snapshot.prior_prompts) < 20
+                     and all(isinstance(p, str) and p.strip() for p in snapshot.prior_prompts),
+                     "INVALID_PRIOR_PROMPTS")
         if snapshot.assessment is not None:
             _require(snapshot.course_id is not None and snapshot.resource_kind == "exercise"
                      and snapshot.source_kind == "course_material", "OUTSIDE_TRUSTED_SCOPE")
@@ -337,6 +367,10 @@ class ResearchAdapter:
                 argv += ["--course-id", snapshot.course_id, "--resource-kind", snapshot.resource_kind]
                 if snapshot.assessment is not None:
                     argv += ["--assessment", json.dumps(snapshot.assessment, separators=(",", ":"))]
+                    if snapshot.prior_prompts:
+                        prior = inputs / "prior-prompts.json"
+                        self._write(prior, snapshot.prior_prompts)
+                        argv += ["--prior-prompts", str(prior)]
             else:
                 argv += ["--student", snapshot.student_id]
             argv += ["--scope", *snapshot.allowed_concept_ids]
@@ -433,6 +467,9 @@ class ResearchAdapter:
             self._current(principal, operation, snapshot, job)
             completed = self.transport(argv, cwd=self.repository, timeout=self.timeout)
             self._current(principal, operation, snapshot, job)
+            if (mode == "execute" and operation == "generate" and completed.returncode != 0
+                    and _unknown_generation(job_dir / "output")):
+                return self._finish(AdapterResult(job.job_id, "unknown", "JOB_OUTCOME_UNKNOWN"))
             if completed.returncode != 0:
                 return self._finish(AdapterResult(job.job_id, "failed", "UPSTREAM_FAILED"))
             if mode == "preview":

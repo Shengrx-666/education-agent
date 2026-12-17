@@ -25,6 +25,7 @@ def main():
     parser.add_argument('--resource-kind', choices=('exercise', 'lesson'), default='exercise')
     parser.add_argument('--scope', nargs='+')
     parser.add_argument('--targets', nargs='+')
+    parser.add_argument('--prior-prompts', type=Path, help='Accepted prompts in this assessment (JSON array)')
     parser.add_argument('--assessment', type=json.loads, help='Course assessment plan as JSON')
     parser.add_argument('--requirement', action='append', default=[])
     skill_options = parser.add_mutually_exclusive_group()
@@ -78,6 +79,8 @@ def main():
         if not args.course_id:
             parser.error('Assessment requires course scope')
         req['assessment'] = args.assessment
+    if args.prior_prompts is not None:
+        req['prior_prompts'] = read(args.prior_prompts, 'prior_prompts')
     validate_request(req)
     skills = load_skill_selection(req['target_concept_ids'],
         profile=args.skill_profile or DEFAULT_SKILL_PROFILE, library_path=args.skill_library)

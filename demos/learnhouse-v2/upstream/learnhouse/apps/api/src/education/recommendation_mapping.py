@@ -21,7 +21,9 @@ def attempt_option(*, opens_at, due_at, max_attempts, attempts, grants, checked_
     normal_open = _time(opens_at) <= now <= _time(due_at)
     active = {str(g['id']): g for g in grants if g['revoked_at'] is None
               and _time(g['starts_at']) <= now < _time(g['expires_at'])}
-    drafts = [a for a in attempts if a['status'] == 'draft']
+    # A timed-out draft consumes its slot. Starting again allocates a fresh one.
+    drafts = [a for a in attempts if a['status'] == 'draft'
+              and (not a.get('deadline') or now < _time(a['deadline']))]
     if drafts:
         if len(drafts) != 1:
             return None
@@ -85,7 +87,12 @@ async def resolve_exercises(db, actor, course_id, concept_ids, *, binding_id=Non
                ab.max_attempts AS _max_attempts, clock_timestamp() AS _checked_at,
                COALESCE((SELECT jsonb_agg(jsonb_build_object(
                    'id',a.id,'status',a.status,'resubmission_grant_id',a.resubmission_grant_id,
-                   'grant_slot',a.grant_slot)) FROM ea.attempt a WHERE a.recipient_id=rec.id),
+                   'deadline',CASE WHEN (ab.rules_snapshot->>'duration_minutes')::integer > 0 THEN
+                       LEAST(a.created_at + (ab.rules_snapshot->>'duration_minutes')::integer * interval '1 minute',
+                             COALESCE(ag.expires_at,ab.due_at)) END,
+                   'grant_slot',a.grant_slot)) FROM ea.attempt a
+                   LEFT JOIN ea.resubmission_grant ag ON ag.id=a.resubmission_grant_id
+                   WHERE a.recipient_id=rec.id),
                    '[]'::jsonb) AS _attempts,
                COALESCE((SELECT jsonb_agg(jsonb_build_object(
                    'id',g.id,'starts_at',g.starts_at,'expires_at',g.expires_at,
@@ -103,6 +110,7 @@ async def resolve_exercises(db, actor, course_id, concept_ids, *, binding_id=Non
           AND (CAST(:binding AS uuid) IS NULL OR ab.id=CAST(:binding AS uuid))
           AND ab.status='assigned'
           AND r.kind='exercise' AND r.archived_at IS NULL AND v.processing_state='ready'
+          AND (v.content->'assessment'->>'kind') IS DISTINCT FROM 'exam'
           AND pub.action='publish' AND NOT EXISTS (
               SELECT 1 FROM ea.publication_event newer
               WHERE newer.resource_version_id=v.id AND newer.usergroup_id=ab.usergroup_id
