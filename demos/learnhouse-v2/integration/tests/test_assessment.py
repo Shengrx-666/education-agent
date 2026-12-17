@@ -27,6 +27,33 @@ class AssessmentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_saved(dict(plan, sections=[]), *args[1:])
 
+    def test_itemwise_luna_replay(self):
+        from saved_assessment import load_group, build_saved
+        text = (root.parent / "deliverables/03-demo/java-conditionals-teaching-text.md").read_text(encoding="utf8")
+        version = "luna-20261217"
+        for kind, count, total in (("exercise",4,20), ("exam",10,100)):
+            group = load_group(kind, version)
+            plan = group["assessment"]
+            args = (plan, {"java.condition":"id"}, text, "src", "hash", version)
+            content, keys = build_saved(*args)
+            self.assertEqual(len(content["questions"]), count)
+            self.assertEqual(len(keys["answers"]), count)
+            self.assertEqual(sum(q["maximum_score"] for q in content["questions"]), total)
+            self.assertEqual([q["difficulty"] for q in content["questions"]],
+                             [slot["difficulty"] for slot in item_plan(plan)])
+            self.assertNotIn("rationale", str(content))
+            self.assertTrue(all(2 <= row["requests"] <= 4 for row in group["items"]))
+            for row, question, answer in zip(group["items"],content["questions"],keys["answers"],strict=True):
+                item = row.get("editorial",row)["question"]["items"][0]
+                self.assertEqual(item["prompt"], question["prompt"])
+                self.assertEqual(item["answer"], answer["value"])
+                start,end = row["source_span"]
+                self.assertEqual(question["source_locator"], f"正文第 {start}–{end} 字符 · {text[start-1:end]}")
+                if "editorial" in row:
+                    self.assertIn("未经模型复审", keys["grading_notes"])
+            with self.assertRaises(ValueError):
+                build_saved(*args[:2], text + "修改", *args[3:])
+
     def setUp(self):
         self.plan = dict(kind="exam", difficulty="standard", sections=[
             dict(type=t, count=1, points=p) for t,p in zip(

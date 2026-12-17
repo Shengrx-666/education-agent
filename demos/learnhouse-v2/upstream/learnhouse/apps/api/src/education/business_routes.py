@@ -133,7 +133,7 @@ async def offline_assessment(db, actor, source, ids, plan, saved=False, instruct
     try:
         if saved:
             from saved_assessment import build_saved
-            return build_saved(plan, targets, text, str(source['id']), source['content_hash'])
+            return build_saved(plan, targets, text, str(source['id']), source['content_hash'], saved)
         items = build_templates(plan, targets, text)
         content, restricted = assessment.project(plan, items, targets, text, str(source['id']), source['content_hash'])
         if instructions:

@@ -1,0 +1,1527 @@
+{
+  "date": "2026-12-17",
+  "model": "gpt-5.6-luna",
+  "source": {
+    "file": "java-conditionals-teaching-text.md",
+    "sha256_utf8_lf": "da3a5d559df70dff57e4006efc38e42c21a386ddce781a9cf4e40b8dd948b89e",
+    "title": "Think Java, 2e, Chapter 5: Conditionals and Logic",
+    "authors": [
+      "Allen B. Downey",
+      "Chris Mayfield"
+    ],
+    "url": "https://chrismayfield.github.io/ThinkJava2/ch05.html",
+    "license": "CC BY-NC-SA 4.0"
+  },
+  "status": "逐题生成实测，含参考答案。question 与 review 对应最后一版模型题稿及其审核；before_revision 保存首稿和初审。存在 editorial 时导入该离线修订稿，未经模型复审。教材区间按导入题稿计算，字符从 1 开始，两端包含。全部须经教师复核，未执行 Java。",
+  "groups": [
+    {
+      "title": "Java 综合练习 · 4 题 · 20 分",
+      "assessment": {
+        "kind": "exercise",
+        "difficulty": "standard",
+        "sections": [
+          {
+            "type": "single_choice",
+            "count": 1,
+            "points": 2
+          },
+          {
+            "type": "boolean",
+            "count": 1,
+            "points": 2
+          },
+          {
+            "type": "short_answer",
+            "count": 1,
+            "points": 6
+          },
+          {
+            "type": "code_text",
+            "count": 1,
+            "points": 10
+          }
+        ],
+        "distribution": {
+          "foundation": 40,
+          "standard": 40,
+          "challenge": 20
+        },
+        "duration_minutes": 0,
+        "total_points": 20
+      },
+      "items": [
+        {
+          "number": 1,
+          "type": "single_choice",
+          "points": 2,
+          "difficulty": "foundation",
+          "requests": 2,
+          "request_states": [
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 5818,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查判断及格线是否包含等号。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.1 关系运算",
+          "source_span": [
+            536,
+            593
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "single_choice",
+                "prompt": "下面程序运行时输入整数 60，输出是什么？\n\n```java\nimport java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n        int score = scanner.nextInt();\n        if (score >= 60) {\n            System.out.println(\"通过\");\n        } else {\n            System.out.println(\"未通过\");\n        }\n    }\n}\n```",
+                "concept": "java.condition",
+                "quote": "设 int score = 60，则 score >= 60 为 true，而 score > 60 为 false",
+                "answer": "A",
+                "rationale": "输入的 score 等于 60。条件 score >= 60 包含等号，因此结果为 true，执行 if 分支，输出“通过”。",
+                "choices": [
+                  {
+                    "key": "A",
+                    "label": "通过"
+                  },
+                  {
+                    "key": "B",
+                    "label": "未通过"
+                  },
+                  {
+                    "key": "C",
+                    "label": "true"
+                  },
+                  {
+                    "key": "D",
+                    "label": "程序没有输出"
+                  }
+                ]
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "234ef719ac3ba57d4de5c3e0d6bee277987bef7c1fc34f88aaf072ee142829a5",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题干明确给出输入为整数 60，要求判断程序输出；选项区分了两个分支结果及无输出等干扰项，边界条件也由 score >= 60 清楚体现。",
+                "location": "prompt、choices"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "静态检查程序语法和控制流一致：输入 60 后，score >= 60 为 true，执行 if 分支并输出“通过”；答案 A、解析和教材示例一致，未发现反例。",
+                "location": "answer、rationale、代码中的 if (score >= 60)"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "题目直接考查 java.condition 中关系运算符 >= 的等号边界以及 if/else 分支，符合教师指定的第5章基础目标和单选题要求。",
+                "location": "concept、prompt、requirements"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "题目仅涉及 Scanner 读取整数、比较运算和基础 if/else，符合面向 Java 初学者的 foundation 难度。未提供历史题目或 question_usage，无法进行重复性比对，但现有材料中没有重复依据。",
+                "location": "代码、assessment.difficulty"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "quote 与 rationale 准确说明 score 等于 60 时 >= 包含等号，并解释会执行 if 分支；解析与代码、答案选项完全一致。",
+                "location": "quote、rationale"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一知识点的单选练习，不涉及多个知识点或题目要素的组合审核。",
+                "location": "assessment.sections"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "rubric": "答对得 2 分，答错或未答得 0 分。"
+        },
+        {
+          "number": 2,
+          "type": "boolean",
+          "points": 2,
+          "difficulty": "foundation",
+          "requests": 4,
+          "request_states": [
+            "accepted",
+            "accepted",
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 13693,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查逻辑或与逻辑与的区别。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.5—5.7 逻辑运算与布尔变量",
+          "source_span": [
+            1265,
+            1300
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "boolean",
+                "prompt": "判断下列说法是否正确：\n\n```java\nimport java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n        int value = scanner.nextInt();\n        if (value < 0 || value > 10) {\n            System.out.println(\"范围外\");\n        } else if (value >= 0 && value <= 10) {\n            System.out.println(\"范围内\");\n        } else {\n            System.out.println(\"其他\");\n        }\n    }\n}\n```\n\n输入整数 `5` 时，程序输出 `范围内`。",
+                "concept": "java.condition",
+                "quote": "&& 表示两个条件都为真时结果为真；|| 表示至少一个条件为真时结果为真",
+                "answer": true,
+                "rationale": "输入 value=5 时，第一组条件 value<0 为 false，value>10 也为 false，因此使用 || 连接后整体为 false，不执行“范围外”分支。接着判断 value>=0 和 value<=10，两个条件都为 true，因此使用 && 连接后整体为 true，程序输出“范围内”。说法正确。"
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "09f3e15a8bc07fbecd13d41d76feffc4ff5cd4929fcb2f42aad057b72a6d7794",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题干明确要求判断程序在输入整数5时的输出，代码、输入和预期输出均已给出；考查点集中在||与&&的组合及条件边界，表述适合基础练习。",
+                "location": "题干及代码整体"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "静态推导可得value=5时，value<0||value>10为false，随后value>=0&&value<=10为true，输出“范围内”，候选答案true正确。各分支语法和条件逻辑均成立；else分支虽不可达，但不影响该输入及程序语法正确性。",
+                "location": "if-else if-else条件链；输入value=5的推导"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "题目直接考查课程要求的逻辑或、逻辑与以及闭区间边界判断，未引入允许范围外的知识；符合java.condition和基础难度要求。",
+                "location": "候选题目、concept与课程资料5.1、5.5—5.7"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "面向Java初学者，程序仅使用Scanner、整数、比较运算和条件分支，复杂度为基础水平。与已提供的prior_prompts相比，先前题目考查单个score>=60的二分判断，本题考查||与&&组成的范围判断及分支顺序，任务和推理结构有实质区别，不构成原题或近重复。",
+                "location": "候选代码；prior_prompts中的score>=60题目"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "解析逐步说明value=5时两个||子条件均为false，以及两个&&子条件均为true，并与程序实际分支和输出一致；没有遗漏本题所需的关键推理。",
+                "location": "rationale字段"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一知识点的判断练习，不涉及多个知识点或题型的组合设计。",
+                "location": "assessment与候选题目"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "before_revision": {
+            "question": {
+              "outcome": "question",
+              "items": [
+                {
+                  "type": "boolean",
+                  "prompt": "判断下列说法是否正确：\n\n```java\nimport java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n        int value = scanner.nextInt();\n        if (value < 0 || value > 100) {\n            System.out.println(\"不合法\");\n        } else {\n            System.out.println(\"合法\");\n        }\n    }\n}\n```\n\n输入整数 `50` 时，程序输出 `不合法`。",
+                  "concept": "java.condition",
+                  "quote": "|| 表示至少一个条件为真时结果为真",
+                  "answer": false,
+                  "rationale": "输入 value=50 时，value<0 为 false，value>100 也为 false。逻辑或 || 要求至少一个条件为 true 才为 true，因此整体条件为 false，程序执行 else 分支，输出“合法”，所以题干说法错误。"
+                }
+              ]
+            },
+            "review": {
+              "question_sha256": "41fceff45e3f68a0ce5da695b367f00a4e818aa447e1f92445a6c58c6236f5c5",
+              "checks": [
+                {
+                  "dimension": "clarity",
+                  "status": "pass",
+                  "reason": "题干明确给出完整 Java 程序、输入值及待判断的输出结论；代码中的条件、分支和输出含义清晰，边界范围也能直接理解。",
+                  "location": "prompt"
+                },
+                {
+                  "dimension": "correctness",
+                  "status": "pass",
+                  "reason": "静态推导正确：输入 value=50 时，value<0 和 value>100 均为 false，使用 || 后整体为 false，因此执行 else 输出“合法”；candidate.answer 为 false，与程序逻辑一致。",
+                  "location": "prompt、answer、rationale"
+                },
+                {
+                  "dimension": "target_alignment",
+                  "status": "fail",
+                  "reason": "题目覆盖了逻辑或 || 和条件分支，但没有实际比较逻辑与 && 的区别。教师要求重点考查“逻辑或与逻辑与的区别”，当前题目只能判断 || 的含义，未形成两者辨析；建议加入一个使用 && 的对照条件，或要求比较替换为 && 后的输出变化。",
+                  "location": "prompt、requirements"
+                },
+                {
+                  "dimension": "student_fit",
+                  "status": "pass",
+                  "reason": "题目使用整数、比较运算、|| 和 if-else，符合基础难度及 Java 初学者范围。与 prior_prompts 中“输入 60 判断 score>=60 输出通过或未通过”的题目相比，本题考查区间合法性与逻辑或，任务和关键推理结构有实质差异，未发现原题或近重复。",
+                  "location": "prompt、prior_prompts"
+                },
+                {
+                  "dimension": "explanation",
+                  "status": "pass",
+                  "reason": "rationale 逐步说明了两个比较条件均为 false、|| 的判断规则以及 else 分支执行结果，与代码和答案一致；quote 对 || 的解释也正确。",
+                  "location": "quote、rationale、answer"
+                },
+                {
+                  "dimension": "combination",
+                  "status": "not_applicable",
+                  "reason": "本题为单一判断题，未涉及多个子题或知识点组合；对单目标题目不适用组合意义审核。",
+                  "location": "candidate.items[0]"
+                }
+              ]
+            }
+          },
+          "rubric": "答对得 2 分，答错或未答得 0 分。"
+        },
+        {
+          "number": 3,
+          "type": "short_answer",
+          "points": 6,
+          "difficulty": "standard",
+          "requests": 4,
+          "request_states": [
+            "accepted",
+            "accepted",
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 16859,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查解释高分分支不可达的原因并修复。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.3 多分支与嵌套",
+          "source_span": [
+            995,
+            1057
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "short_answer",
+                "prompt": "阅读下面的 Java 程序。说明为什么输入 35 时“较大非负数”分支无法执行，并修改条件结构，使输入 10 到 99（含边界）输出“较大非负数”，输入 0 到 9 输出“小的非负数”，其他输入输出“负数”。请写出修改后的完整 `if-else if-else` 条件结构，并说明输入 10、99 和 -1 时的输出。\n\n```java\nimport java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n        int number = scanner.nextInt();\n\n        if (number >= 0) {\n            System.out.println(\"小的非负数\");\n        } else if (number >= 10 && number <= 99) {\n            System.out.println(\"较大非负数\");\n        } else {\n            System.out.println(\"负数\");\n        }\n    }\n}\n```\n\n输入说明：输入一个整数。\n\n输出说明：输出该整数所属范围对应的文字。\n\n样例输入：\n```text\n35\n```\n\n样例输出：\n```text\n较大非负数\n```",
+                "concept": "java.condition",
+                "quote": "分支顺序要反映实际范围：如果先判断 score >= 60，再判断 score >= 90，后者就无法处理 90 分以上的情况",
+                "answer": "原程序先判断 `number >= 0`。输入 35 时该条件已经为真，因此执行“小的非负数”分支；由于 `else if` 只会在前一个条件为假时判断，后面的“较大非负数”分支不会执行。应先判断范围较窄的 10 到 99，再判断 0 到 9，修改如下：\n\n```java\nif (number >= 10 && number <= 99) {\n    System.out.println(\"较大非负数\");\n} else if (number >= 0 && number <= 9) {\n    System.out.println(\"小的非负数\");\n} else {\n    System.out.println(\"负数\");\n}\n```\n\n输入 10 时输出“较大非负数”；输入 99 时输出“较大非负数”；输入 -1 时输出“负数”。",
+                "rationale": "评分要点：1. 指出 `else if` 只有在前一个条件为 false 时才会判断；2. 说明输入 35 满足 `number >= 0`，所以后续分支无法执行；3. 将 10 到 99 的较窄范围放在 0 到 9 之前，并使用 `&&` 连接上下界；4. 正确处理边界 10 和 99，且 0 到 9 归入“小的非负数”；5. 能判断输入 10、99 和 -1 的输出分别为“较大非负数”“较大非负数”和“负数”。"
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "a3a6786d9380f2e971a4c2dcbf445a7fa319a00873ec6c1d3813c5c5f91be7fb",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "fail",
+                "reason": "题目要求“其他输入输出‘负数’”，但其他输入还包括大于等于100的正数，分类条件与输出文字不一致；同时样例输入35对应原程序实际会输出“小的非负数”，却给出“较大非负数”，未明确样例是否针对修改后的程序。应将范围补充为“10到99、0到9、其他整数”，并为其他情况设置准确标签，或明确限制输入范围。",
+                "location": "prompt中的输出说明、样例输出及分类要求"
+              },
+              {
+                "dimension": "correctness",
+                "status": "fail",
+                "reason": "候选修改后的条件结构对10到99和0到9判断正确，但else会接收大于等于100的整数，却输出“负数”，因此不能满足题目对所有输入的分类要求。候选答案列出的10、99、-1三个例子均正确，但未检查100等反例。",
+                "location": "answer中的完整if-else结构及边界说明"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "fail",
+                "reason": "候选内容覆盖了else if先判断前一条件、范围条件和边界处理，符合java.condition的主要目标；但未处理题目要求的“其他输入”，导致条件分支没有形成语义正确且完整的互斥分类。应先修正题目分类，或增加“大于等于100”的分支/改用准确的其他类别。",
+                "location": "answer第一个代码块；prompt的范围分类要求"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "面向Java初学者，使用整数、比较运算、&&和if-else if-else，难度与standard及教材第5章条件分支目标相符。与已提供的prior_prompts相比，虽同样涉及条件范围和分支顺序，但本题要求解释前置条件导致后续分支不可达并重构多范围分类，任务和推理结构有实质变化，未构成原题或近重复。",
+                "location": "request的difficulty、requirements、prior_prompts与candidate的prompt"
+              },
+              {
+                "dimension": "explanation",
+                "status": "fail",
+                "reason": "对35为何进入第一个分支的解释正确，且给出的10、99、-1输出与其代码一致；但答案将else直接解释为“负数”，忽略代码实际上也会处理100及更大的整数，未指出题目本身的分类矛盾，也未给出该反例。应说明并修正这一遗漏。",
+                "location": "answer中的文字解释、代码及边界示例"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一短答练习，不涉及多个子题或知识点组合。",
+                "location": "request.assessment.sections"
+              }
+            ]
+          },
+          "status": "rejected",
+          "editorial": {
+            "question": {
+              "outcome": "question",
+              "items": [
+                {
+                  "type": "short_answer",
+                  "prompt": "以下代码读取了一个 0 到 100 之间的整数分数 score。为什么输入 95 时没有输出“优秀”？请改写条件结构，并说明 90 和 100 分分别进入哪个分支。\n\n```java\nif (score >= 60) {\n    System.out.println(\"及格\");\n} else if (score >= 90) {\n    System.out.println(\"优秀\");\n} else {\n    System.out.println(\"不及格\");\n}\n```\n\n修改后应按以下规则输出一行等级。90 至 100 分为“优秀”，60 至 89 分为“及格”，0 至 59 分为“不及格”。例如输入 95，修改前输出“及格”，修改后应输出“优秀”。",
+                  "concept": "java.condition",
+                  "quote": "分支顺序要反映实际范围：如果先判断 score >= 60，再判断 score >= 90，后者就无法处理 90 分以上的情况",
+                  "answer": "先判断 `score >= 60` 时，输入 95 已经满足第一个条件，因此程序执行“及格”分支，后面的 `else if (score >= 90)` 不会再判断。应先判断范围更窄、阈值更高的条件：\n\n```java\nif (score >= 90 && score <= 100) {\n    System.out.println(\"优秀\");\n} else if (score >= 60 && score < 90) {\n    System.out.println(\"及格\");\n} else {\n    System.out.println(\"不及格\");\n}\n```\n\n输入 90 时进入“优秀”分支，输入 100 时也进入“优秀”分支。",
+                  "rationale": "评分要点：1. 能指出 `else if` 只会在前面条件为 false 时判断；2. 能说明 95（或其他 90 分以上的输入）先满足 `score >= 60`，导致高分分支不可达；3. 能将高分条件放在及格条件之前；4. 正确处理边界，使用 `score >= 90 && score <= 100` 覆盖 90 和 100，使用 `score >= 60 && score < 90` 覆盖 60 到 89；5. 能判断 90 和 100 均输出“优秀”。"
+                }
+              ]
+            },
+            "question_sha256": "45806470ef7c69c70a8a25ec7e2b23c0e56b4fa3d454fb39c2ac7ddd843cac8a",
+            "reason": "按首稿恢复分数分档，限定合法输入为 0 至 100，明确修改前后输出，避免将正数误归为负数。"
+          },
+          "before_revision": {
+            "question": {
+              "outcome": "question",
+              "items": [
+                {
+                  "type": "short_answer",
+                  "prompt": "阅读下面的 Java 程序，说明为什么输入 95 时“优秀”分支无法执行，并修改条件顺序，使输入 90 到 100（含边界）输出“优秀”，输入 60 到 89 输出“及格”，其他输入输出“不及格”。请写出修改后的完整 `if-else if-else` 条件结构，并说明 90 分和 100 分分别会进入哪个分支。\n\n```java\nimport java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n        int score = scanner.nextInt();\n\n        if (score >= 60) {\n            System.out.println(\"及格\");\n        } else if (score >= 90) {\n            System.out.println(\"优秀\");\n        } else {\n            System.out.println(\"不及格\");\n        }\n    }\n}\n```",
+                  "concept": "java.condition",
+                  "quote": "分支顺序要反映实际范围：如果先判断 score >= 60，再判断 score >= 90，后者就无法处理 90 分以上的情况",
+                  "answer": "先判断 `score >= 60` 时，输入 95 已经满足第一个条件，因此程序执行“及格”分支，后面的 `else if (score >= 90)` 不会再判断。应先判断范围更窄、阈值更高的条件：\n\n```java\nif (score >= 90 && score <= 100) {\n    System.out.println(\"优秀\");\n} else if (score >= 60 && score < 90) {\n    System.out.println(\"及格\");\n} else {\n    System.out.println(\"不及格\");\n}\n```\n\n输入 90 时进入“优秀”分支，输入 100 时也进入“优秀”分支。",
+                  "rationale": "评分要点：1. 能指出 `else if` 只会在前面条件为 false 时判断；2. 能说明 95（或其他 90 分以上的输入）先满足 `score >= 60`，导致高分分支不可达；3. 能将高分条件放在及格条件之前；4. 正确处理边界，使用 `score >= 90 && score <= 100` 覆盖 90 和 100，使用 `score >= 60 && score < 90` 覆盖 60 到 89；5. 能判断 90 和 100 均输出“优秀”。"
+                }
+              ]
+            },
+            "review": {
+              "question_sha256": "602057a1e93523a02e7b0f4cecf2812576bccaf2a65ce115762121208e538b9a",
+              "checks": [
+                {
+                  "dimension": "clarity",
+                  "status": "fail",
+                  "reason": "核心任务、分支范围和边界要求清楚，但未按要求明确写出输入说明、输出说明及独立样例；仅通过程序和文字描述隐含了输入输出。建议补充例如：输入一个整数分数，输出对应等级，并给出输入95、90或100时的预期输出。",
+                  "location": "request.requirements；candidate.items[0].prompt"
+                },
+                {
+                  "dimension": "correctness",
+                  "status": "pass",
+                  "reason": "题目中的原程序确实会因先满足score >= 60而使score >= 90分支无法执行。候选答案将高分条件置于及格条件之前，并正确覆盖90到100、60到89及其他输入；90和100均进入“优秀”分支。静态推导未发现条件边界或代码结构错误。",
+                  "location": "candidate.items[0].prompt；candidate.items[0].answer"
+                },
+                {
+                  "dimension": "target_alignment",
+                  "status": "pass",
+                  "reason": "题目直接考查java.condition中的多分支顺序、关系运算符和边界等号，符合教师指定的Java初学者、条件分支及高分分支不可达目标；未引入超出范围的知识。",
+                  "location": "candidate.items[0].concept；request.target_concept_ids；request.requirements"
+                },
+                {
+                  "dimension": "student_fit",
+                  "status": "pass",
+                  "reason": "课程定位为Java初学者、标准难度，任务要求解释分支执行顺序并修正边界，工作量与6分短答题相符。与已提供的历史题相比，历史题分别考查单一阈值判断和输入5时范围条件的判断；本题考查重叠条件导致后续分支不可达及分支重排，任务和关键推理结构有实质变化，不构成原题或近重复。",
+                  "location": "request.assessment；request.prior_prompts；candidate.items[0].prompt"
+                },
+                {
+                  "dimension": "explanation",
+                  "status": "pass",
+                  "reason": "解析准确说明else if仅在前序条件为false时判断，并以95解释高分分支不可达；给出的修正代码与题目要求的90到100、60到89及其他范围一致，且对90和100的结论与代码一致。",
+                  "location": "candidate.items[0].answer；candidate.items[0].rationale"
+                },
+                {
+                  "dimension": "combination",
+                  "status": "not_applicable",
+                  "reason": "本资源仅包含一道单目标短答题，不涉及多个题目或知识点的组合设计。",
+                  "location": "candidate.items[0]；request.assessment.sections"
+                }
+              ]
+            }
+          },
+          "rubric": "结论准确 3 分，推理完整 2 分，表达清晰 1 分。"
+        },
+        {
+          "number": 4,
+          "type": "code_text",
+          "points": 10,
+          "difficulty": "challenge",
+          "requests": 4,
+          "request_states": [
+            "accepted",
+            "accepted",
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 18986,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查读取一个整数，验证合法范围并按区间输出温度档位。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.8—5.10 布尔方法、输入校验与综合应用",
+          "source_span": [
+            1696,
+            1719
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "code_text",
+                "prompt": "编写一个 Java 程序，读取一个整数 `temperature`，表示摄氏温度，并按照以下规则输出温度档位。\n\n1. 合法温度范围为 -50 到 50（含两端）。如果输入小于 -50 或大于 50，输出 `非法温度`。\n2. 对合法温度按以下规则判断，满足前面的规则后不再判断后面的规则：\n   - 温度恰好为 0，输出 `冰点`；\n   - 温度在 -50 到 -1 之间，且不大于 -20，输出 `严寒`；\n   - 温度在 -50 到 -1 之间，且大于 -20，输出 `寒冷`；\n   - 温度在 1 到 15 之间，输出 `凉爽`；\n   - 温度在 16 到 30 之间，输出 `舒适`；\n   - 温度在 31 到 40 之间，输出 `炎热`；\n   - 温度在 41 到 50 之间，输出 `酷热`。\n\n要求使用条件分支完成判断，只读取一个整数。程序必须正确处理合法范围的两个端点、冰点 0 以及各档位的分界值。\n\n输入格式：\n输入一个整数 `temperature`。\n\n输出格式：\n输出对应的一行温度档位文字。\n\n样例输入：\n-20\n\n样例输出：\n严寒\n\n请提交完整的 Java 程序，类名必须为 `Main`。",
+                "concept": "java.condition",
+                "quote": "综合练习时，先把文字要求转为互斥、覆盖完整的条件",
+                "answer": "import java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n        int temperature = scanner.nextInt();\n\n        if (temperature < -50 || temperature > 50) {\n            System.out.println(\"非法温度\");\n        } else if (temperature == 0) {\n            System.out.println(\"冰点\");\n        } else if (temperature < 0 && temperature <= -20) {\n            System.out.println(\"严寒\");\n        } else if (temperature < 0) {\n            System.out.println(\"寒冷\");\n        } else if (temperature >= 1 && temperature <= 15) {\n            System.out.println(\"凉爽\");\n        } else if (temperature >= 16 && temperature <= 30) {\n            System.out.println(\"舒适\");\n        } else if (temperature >= 31 && temperature <= 40) {\n            System.out.println(\"炎热\");\n        } else {\n            System.out.println(\"酷热\");\n        }\n    }\n}",
+                "rationale": "解法：先用 `temperature < -50 || temperature > 50` 排除所有非法输入。对合法输入先判断 `temperature == 0`，确保冰点拥有独立输出。随后用 `temperature < 0 && temperature <= -20` 判断 -50 到 -20 的负温度；由于前面的合法性判断已经排除了小于 -50 的值，该条件实际对应 -50 到 -20。之后的 `temperature < 0` 对应 -19 到 -1。正温度再依次按 1 到 15、16 到 30、31 到 40 划分，最后的 `else` 在此前条件均不成立且输入合法时只可能对应 41 到 50。\n\n正确性：非法分支覆盖小于 -50 或大于 50 的输入。合法输入中，0 先被单独处理；负数被前两个负温度分支互斥地划分为 -50 到 -20 和 -19 到 -1；正数分支依次覆盖 1 到 15、16 到 30、31 到 40，最后的合法剩余范围为 41 到 50。各分支没有重叠，并且覆盖全部合法整数，因此每个输入恰好得到一个符合要求的输出。\n\n边界核对：-51 和 51 输出“非法温度”；-50 和 -20 输出“严寒”；-19 和 -1 输出“寒冷”；0 输出“冰点”；1 和 15 输出“凉爽”；16 和 30 输出“舒适”；31 和 40 输出“炎热”；41 和 50 输出“酷热”。样例输入 -20 满足 `temperature < 0 && temperature <= -20`，因此输出“严寒”。\n\n代码对应：`Scanner` 读取一个整数；`||` 组合上下界合法性条件；`&&` 组合负温度的范围条件；`==` 判断冰点；`if`、`else if`、`else` 按优先顺序选择互斥分支。题目保证输入为一个整数，因此不额外处理输入缺失或类型不匹配。\n\n复杂度：程序只进行常数次比较，时间复杂度为 O(1)；除输入对象和一个整数变量外不使用辅助结构，辅助空间复杂度为 O(1)。温度及各边界均在 int 可表示范围内，不需要使用 long。参考代码、分支覆盖、边界和样例已进行静态核对，未执行程序运行测试。"
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "b72e51bf330469774a0d854c17d8c8d66708309b0c3471e75a15c05eff4098cb",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题目明确给出输入类型、合法范围、各温度区间及其输出，说明了分支优先关系、端点处理、输入输出格式和完整 Java 程序要求。边界与分界值要求清晰，没有明显歧义。",
+                "location": "prompt 全文"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "代码先排除 -50 到 50 之外的输入，再按 0、负温度和正温度区间进行互斥判断，覆盖全部合法整数。静态推导可得 -50、-20、-19、-1、0、1、15、16、30、31、40、41、50 及非法边界均与题意一致；样例 -20 也对应输出“严寒”。未声称执行程序。",
+                "location": "answer；prompt 的规则与样例"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "题目仅使用 Scanner、整数比较、==、&&、|| 以及 if/else if/else，直接考查 java.condition 中的关系运算、逻辑组合、多分支和边界判断，符合教师要求及允许概念范围。",
+                "location": "request.requirements；prompt；answer"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "课程面向 Java 初学者，题目虽标注为挑战，但挑战主要来自多个互斥区间、合法性校验和边界覆盖，仍限定在教材第5章的条件分支与逻辑运算内，没有引入额外复杂知识。与 prior_prompts 中的单一通过判断和简单范围内外判断相比，本题增加了多档区间分类及端点推理，未发现仅替换情境或变量的近重复。",
+                "location": "request.assessment.difficulty；request.requirements；prior_prompts；prompt"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "rationale 对合法性分支、0 的优先处理、负温度划分、正温度划分、覆盖性和边界进行了说明，且与代码实际条件一致。其明确说明仅作静态核对、未执行运行测试，符合证据要求。",
+                "location": "rationale"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一 java.condition 目标的单题练习，不涉及多个知识点或题型的组合设计。",
+                "location": "request.target_concept_ids；request.assessment.sections"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "before_revision": {
+            "question": {
+              "outcome": "question",
+              "items": [
+                {
+                  "type": "code_text",
+                  "prompt": "编写一个 Java 程序，读取一个整数，表示摄氏温度。\n\n要求：\n1. 温度合法范围为 -50 到 50（含两端）。\n2. 如果输入不在合法范围内，输出：`非法温度`。\n3. 对合法温度按以下互斥区间输出：\n   - -50 到 0：输出 `寒冷`\n   - 1 到 20：输出 `凉爽`\n   - 21 到 35：输出 `温暖`\n   - 36 到 50：输出 `炎热`\n4. 只能读取一个整数，并使用条件分支完成判断。\n\n输入格式：\n输入一个整数 `temperature`。\n\n输出格式：\n输出对应的一行文字。\n\n样例输入：\n21\n\n样例输出：\n温暖\n\n请提交完整的 Java 程序，类名必须为 `Main`。",
+                  "concept": "java.condition",
+                  "quote": "应关注阈值本身是否归入条件，不能只试比阈值大或小的值",
+                  "answer": "import java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n        int temperature = scanner.nextInt();\n\n        if (temperature < -50 || temperature > 50) {\n            System.out.println(\"非法温度\");\n        } else if (temperature <= 0) {\n            System.out.println(\"寒冷\");\n        } else if (temperature <= 20) {\n            System.out.println(\"凉爽\");\n        } else if (temperature <= 35) {\n            System.out.println(\"温暖\");\n        } else {\n            System.out.println(\"炎热\");\n        }\n    }\n}",
+                  "rationale": "解法：先用 temperature < -50 || temperature > 50 判断合法范围，范围外输出“非法温度”。合法输入再按从低到高的上界依次判断：不大于 0 的温度属于 -50 到 0；不大于 20 的剩余合法温度属于 1 到 20；不大于 35 的剩余温度属于 21 到 35；最后的合法剩余范围必为 36 到 50，输出“炎热”。\n\n正确性：范围判断排除了小于 -50 或大于 50 的输入，因此进入后续分支时温度一定位于闭区间 [-50, 50]。各后续条件依次为 temperature <= 0、temperature <= 20、temperature <= 35，结合前面分支未成立这一事实，分别对应 [-50,0]、[1,20]、[21,35]；最后一个 else 对应 [36,50]。这些区间互不重叠且覆盖全部合法整数，因此每个合法输入恰好输出一个正确档位。\n\n边界核对：-51 和 51 输出“非法温度”；-50 和 0 输出“寒冷”；1 和 20 输出“凉爽”；21 和 35 输出“温暖”；36 和 50 输出“炎热”。样例输入 21 进入 temperature <= 35 分支，输出“温暖”。\n\n代码对应：Scanner 读取一个整数；if、else if、else 完成范围验证和多档位选择；|| 表示温度低于下界或高于上界。未额外要求输入类型错误或缺失时的处理，因此按题目约定直接读取一个整数。\n\n复杂度：只进行常数次比较，时间复杂度为 O(1)；除输入对象外仅使用一个整数变量，辅助空间复杂度为 O(1)。所有温度和边界均在 int 可表示范围内，不需要 long。参考代码与样例已进行静态核对，未执行程序运行测试。"
+                }
+              ]
+            },
+            "review": {
+              "question_sha256": "01712dfd117fabf43b398c4bc4575fdbbb98db928f130ff391b2ddad2dbc3566",
+              "checks": [
+                {
+                  "dimension": "clarity",
+                  "status": "pass",
+                  "reason": "题目明确给出输入类型、合法范围、四个互斥区间、非法输入输出、输入输出格式、样例及类名要求；边界包含关系也已写明。",
+                  "location": "prompt 第1至4项及输入输出格式"
+                },
+                {
+                  "dimension": "correctness",
+                  "status": "pass",
+                  "reason": "代码先排除 temperature < -50 或 temperature > 50，再按 <=0、<=20、<=35 和 else 划分剩余合法范围，能够覆盖且互斥地对应 [-50,0]、[1,20]、[21,35]、[36,50]。样例输入21静态推导为输出“温暖”，与样例一致；未发现静态逻辑错误。",
+                  "location": "answer 的 if/else if/else 分支；rationale 的正确性与边界核对"
+                },
+                {
+                  "dimension": "target_alignment",
+                  "status": "pass",
+                  "reason": "实际考查了读取一个整数、比较运算、|| 逻辑组合、合法性验证、多分支及闭区间边界，符合允许概念 java.condition 和教材第5章要求，未引入超出范围的知识。",
+                  "location": "answer；prompt 第1至4项；concept_context.java.condition.definition"
+                },
+                {
+                  "dimension": "student_fit",
+                  "status": "fail",
+                  "reason": "课程要求难度为 challenge，但当前任务主要是直接实现给定的固定温度区间，代码仅使用线性 if/else if/else，推理结构较基础，缺少能体现挑战难度的条件组织或边界设计。prior_prompts 中的范围外/范围内判断题与本题共享“整数范围验证后按条件输出”的基本结构，虽不构成原题近重复，但进一步说明当前题目与已有基础练习的差异不足。建议保留条件与边界目标，改为需要组合多个合法条件、处理互斥规则优先级或根据若干输入关系进行判断的任务。",
+                  "location": "request.assessment.difficulty；prior_prompts 第2题；candidate.prompt"
+                },
+                {
+                  "dimension": "explanation",
+                  "status": "pass",
+                  "reason": "解析准确说明了范围验证、短路式范围判断、各后续分支在前置条件不成立后的实际区间，并核对了关键边界和样例；解释与代码一致，也明确未要求处理输入缺失或类型错误。",
+                  "location": "rationale 全文，尤其是“正确性”“边界核对”“代码对应”部分"
+                },
+                {
+                  "dimension": "combination",
+                  "status": "not_applicable",
+                  "reason": "本题仅有一个目标概念 java.condition，单目标组合性不适用。",
+                  "location": "request.target_concept_ids"
+                }
+              ]
+            }
+          },
+          "rubric": "核心功能正确 5 分，边界处理正确 3 分，代码清晰规范 2 分。"
+        }
+      ]
+    },
+    {
+      "title": "Java 综合试卷 · 10 题 · 100 分",
+      "assessment": {
+        "kind": "exam",
+        "difficulty": "standard",
+        "sections": [
+          {
+            "type": "single_choice",
+            "count": 4,
+            "points": 5
+          },
+          {
+            "type": "boolean",
+            "count": 2,
+            "points": 5
+          },
+          {
+            "type": "short_answer",
+            "count": 2,
+            "points": 10
+          },
+          {
+            "type": "code_text",
+            "count": 2,
+            "points": 25
+          }
+        ],
+        "distribution": {
+          "foundation": 40,
+          "standard": 40,
+          "challenge": 20
+        },
+        "duration_minutes": 90,
+        "total_points": 100
+      },
+      "items": [
+        {
+          "number": 1,
+          "type": "single_choice",
+          "points": 5,
+          "difficulty": "foundation",
+          "requests": 2,
+          "request_states": [
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 5798,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查关系运算符的返回类型。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.1 关系运算",
+          "source_span": [
+            464,
+            505
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "single_choice",
+                "prompt": "在 Java 中，若有 `int score = 60;`，表达式 `score >= 60` 的结果类型和值分别是什么？",
+                "concept": "java.condition",
+                "quote": "关系表达式比较两个兼容的值，结果是 boolean 类型的 true 或 false",
+                "choices": [
+                  {
+                    "key": "A",
+                    "label": "类型为 int，值为 1"
+                  },
+                  {
+                    "key": "B",
+                    "label": "类型为 boolean，值为 true"
+                  },
+                  {
+                    "key": "C",
+                    "label": "类型为 boolean，值为 false"
+                  },
+                  {
+                    "key": "D",
+                    "label": "类型为 String，值为 \"true\""
+                  }
+                ],
+                "answer": "B",
+                "rationale": "`>=` 是关系运算符，用于比较两个值，表达式结果的类型是 boolean。由于 `score` 的值为 60，且 60 >= 60 成立，所以结果为 true。等号边界也应包含在 `>=` 的判断中。"
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "37d9939027d534c0192cc2f1ce36b1fce812e92d84059a7912802f43f4bb75f2",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题干明确给出变量声明、表达式及要求判断的类型和值；选项表述清晰，包含等号边界，未引入额外输入或歧义。",
+                "location": "prompt、choices"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "静态推导正确：score 为 60，关系表达式 score >= 60 的结果类型是 boolean，且由于包含等号，值为 true，答案 B 与解析一致。其他选项分别混淆了 int、boolean、String 或边界判断。",
+                "location": "prompt、answer、rationale"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "题目直接考查教师指定的关系运算符返回类型，并同时核对等号边界；符合 java.condition、教材第5.1节及基础难度要求。题型、数量和分值与请求中的单项选择题1道、5分一致。",
+                "location": "concept、prompt、request.assessment、课程资料5.1"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "题目仅要求识别整数关系表达式的 boolean 类型和值，符合面向初学者的基础难度。当前未提供历史作答题目或 question_usage，无法进行重复性比较；在现有材料范围内未发现原题或近重复依据。",
+                "location": "prompt、request.assessment.difficulty、历史证据缺失"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "解析说明了 >= 的运算性质、boolean 返回类型以及 score 等于阈值时条件成立，能够解释答案 B，并与题干和选项保持一致。",
+                "location": "quote、rationale"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一知识点、单个单项选择任务，不涉及多个题目或知识点的组合设计。",
+                "location": "candidate.items[0]"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "rubric": "答对得 5 分，答错或未答得 0 分。"
+        },
+        {
+          "number": 2,
+          "type": "single_choice",
+          "points": 5,
+          "difficulty": "foundation",
+          "requests": 2,
+          "request_states": [
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 6105,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查if后误加分号导致的控制流变化。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.2 if 与 else",
+          "source_span": [
+            874,
+            898
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "single_choice",
+                "prompt": "阅读下面的 Java 代码：\n\n```java\nint score = 50;\nif (score >= 60);\n    System.out.println(\"通过\");\n```\n\n程序运行时会输出什么？",
+                "concept": "java.condition",
+                "quote": "不要在 if 的条件后误加分号，否则可能形成空语句",
+                "answer": "B",
+                "rationale": "if 条件 `score >= 60` 的结果为 false，但条件后的分号构成了空语句，if 实际控制的只是这条空语句。后面的输出语句不再受 if 控制，因此仍会执行并输出“通过”。",
+                "choices": [
+                  {
+                    "key": "A",
+                    "label": "不输出任何内容"
+                  },
+                  {
+                    "key": "B",
+                    "label": "通过"
+                  },
+                  {
+                    "key": "C",
+                    "label": "未通过"
+                  },
+                  {
+                    "key": "D",
+                    "label": "编译错误"
+                  }
+                ]
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "b1583924251a64a2fa4bb1bf19ce4dab27b959528f6c42cba7b0ba06199fbd8d",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题干明确要求判断给定 Java 代码的运行输出，代码中的分号位置和缩进足以呈现 if 后空语句这一关键点；选项互斥且表述清楚。",
+                "location": "prompt、choices"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "静态推导正确：score >= 60 为 false，但 if 控制的仅是分号形成的空语句，后续 println 不受 if 控制，因此输出“通过”。答案 B 与解析一致，代码语法和类型也正确。",
+                "location": "代码片段、answer、rationale"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "直接考查教师指定的 if 条件后误加分号导致控制流变化，属于 java.condition 范围和基础难度；未引入超出目标的知识。",
+                "location": "concept、requirements、prompt"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "面向 Java 初学者，代码短小、只涉及整数、比较和条件语句，符合基础难度。与 prior_prompts 中仅判断 score >= 60 的类型和值相比，本题考查的是 if 后空语句及实际控制范围，任务和推理结构有实质区别，未构成近重复。",
+                "location": "prior_prompts、prompt、assessment.difficulty"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "rationale 准确说明了 false 条件、分号形成空语句以及后续输出语句独立执行的关系，与代码和答案 B 完全一致；未声称执行程序或引用未提供的证据。",
+                "location": "rationale"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一目标的单项选择题，不涉及多个知识点或题型的组合设计。",
+                "location": "items[0]"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "rubric": "答对得 5 分，答错或未答得 0 分。"
+        },
+        {
+          "number": 3,
+          "type": "single_choice",
+          "points": 5,
+          "difficulty": "foundation",
+          "requests": 2,
+          "request_states": [
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 6329,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查闭区间之外的条件表达式。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.5—5.7 逻辑运算与布尔变量",
+          "source_span": [
+            1310,
+            1346
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "single_choice",
+                "prompt": "设 `int x` 表示一个整数。下列哪个条件表达式在且仅在 `x` 位于闭区间 [0, 100] 之外时为 `true`？",
+                "concept": "java.condition",
+                "quote": "score >= 0 && score <= 100 表示分数位于闭区间内",
+                "answer": "A",
+                "rationale": "闭区间 [0, 100] 之外包括两种情况：x < 0 或 x > 100，因此应使用逻辑或 `||` 连接。选项 A 能覆盖这两种情况，且不会把 0 和 100 判定为区间外。B 表示 x 同时小于 0 且大于 100，不可能成立；C 表示 x 位于闭区间内；D 使用 `&&`，无法表示两侧范围的并集。",
+                "choices": [
+                  {
+                    "key": "A",
+                    "label": "x < 0 || x > 100"
+                  },
+                  {
+                    "key": "B",
+                    "label": "x < 0 && x > 100"
+                  },
+                  {
+                    "key": "C",
+                    "label": "x >= 0 && x <= 100"
+                  },
+                  {
+                    "key": "D",
+                    "label": "x <= 0 && x >= 100"
+                  }
+                ]
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "496f7971f8dc76f05e60eceeaf6b02c6b3fb995a607810fa857663c61e193413",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题干明确给出 int 变量、闭区间 [0,100] 及“之外”的含义；选项均为可直接判断的 Java 条件表达式，边界包含关系清楚。",
+                "location": "prompt、choices"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "答案 A 正确表示 x<0 或 x>100，且排除 0 和 100。B、C、D 分别存在逻辑关系或区间方向错误。解析对关键边界和逻辑运算符的说明与答案一致；静态检查未发现题干、选项或解析矛盾。",
+                "location": "answer、rationale、choices"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "题目直接考查 java.condition 中的逻辑组合、闭区间边界及 &&/|| 的选择，符合教师指定的“闭区间之外的条件表达式”和基础难度，也与教材第5章内容一致。",
+                "location": "concept、prompt、requirements、concept_context"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "面向全班 Java 初学者时，题目只要求理解区间边界和逻辑或，认知负荷符合 foundation 难度。与已提供的 prior_prompts 相比，虽然同属条件判断主题，但本题考查的是闭区间两侧的并集及边界排除，不是前题的比较表达式类型和值或 if 后误加分号，因此不存在原题或近重复。",
+                "location": "prompt、prior_prompts、assessment.difficulty"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "解析先拆分“区间之外”为 x<0 与 x>100，再说明应使用 ||，并逐项解释其他选项；与题干、答案及教材关于闭区间和逻辑或的说明一致。",
+                "location": "rationale、quote"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一知识点的单项选择题，不涉及多个题目或知识点的组合设计。",
+                "location": "candidate.items[0]"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "rubric": "答对得 5 分，答错或未答得 0 分。"
+        },
+        {
+          "number": 4,
+          "type": "single_choice",
+          "points": 5,
+          "difficulty": "foundation",
+          "requests": 2,
+          "request_states": [
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 6326,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查多分支首个成立规则。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.3 多分支与嵌套",
+          "source_span": [
+            934,
+            974
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "single_choice",
+                "prompt": "阅读下面的 Java 代码，输入整数 `level = 85` 时，程序输出什么？\n\n```java\nint level = 85;\n\nif (level >= 60) {\n    System.out.println(\"合格\");\n} else if (level >= 80) {\n    System.out.println(\"优秀\");\n} else {\n    System.out.println(\"不合格\");\n}\n```",
+                "concept": "java.condition",
+                "quote": "if / else if / else 可以依次检查多个条件，选取第一个成立的分支",
+                "answer": "A",
+                "rationale": "`level >= 60` 在 `level` 为 85 时成立，因此执行第一个分支并输出“合格”。虽然 `level >= 80` 也成立，但前面的条件已经成立，后续 `else if` 不再判断。A 正确。",
+                "choices": [
+                  {
+                    "key": "A",
+                    "label": "合格"
+                  },
+                  {
+                    "key": "B",
+                    "label": "优秀"
+                  },
+                  {
+                    "key": "C",
+                    "label": "不合格"
+                  },
+                  {
+                    "key": "D",
+                    "label": "合格和优秀"
+                  }
+                ]
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "2ab7bcf3fb3081b8880f536fe10b416cbc7365a8a78826d868f33537b807fd00",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题干明确给出完整 Java 代码、固定输入值 level = 85，并要求判断程序输出；选项内容互斥，代码使用大括号，首个成立分支规则表达清楚。",
+                "location": "prompt、choices"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "静态推导可知 level >= 60 为 true，因此执行第一个分支输出“合格”，后续 else if 不再判断；答案 A、解析及代码行为一致，未发现边界或语法问题。",
+                "location": "prompt、answer、rationale"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "直接考查 java.condition 中 if / else if / else 的首个成立规则，符合教材第5.3节和教师指定的多分支首个成立目标；题目未引入超出范围的知识。",
+                "location": "concept、quote、requirements"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "题目为基础难度，代码短小、输入固定，适合 Java 初学者。与已提供 prior_prompts 相比，未发现原题或近重复：既有题目分别考查关系表达式类型和值、if 后误加分号，以及区间外逻辑条件，本题考查有序多分支中的首个成立规则，任务和关键推理结构有实质差异。",
+                "location": "assessment.difficulty、prior_prompts、prompt"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "解析准确说明第一个条件 level >= 60 在 85 时成立，并明确指出即使后续条件也成立，else if 仍不会执行；与代码和正确选项 A 完全一致。",
+                "location": "rationale、quote"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一知识点的单项选择题，不涉及多个知识点或题目要素的组合设计。",
+                "location": "concept、type"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "rubric": "答对得 5 分，答错或未答得 0 分。"
+        },
+        {
+          "number": 5,
+          "type": "boolean",
+          "points": 5,
+          "difficulty": "standard",
+          "requests": 4,
+          "request_states": [
+            "accepted",
+            "accepted",
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 13527,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查短路与右侧自增。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.5—5.7 逻辑运算与布尔变量",
+          "source_span": [
+            1359,
+            1387
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "boolean",
+                "prompt": "判断正误：执行下面的 Java 代码后，变量 `x` 的值为 `0`。\n\n```java\nint x = 0;\nboolean result = (x == 0) || (x++ > 0);\n```",
+                "concept": "java.condition",
+                "quote": "&& 和 || 在结果已经确定时会跳过右侧表达式，称为短路",
+                "answer": true,
+                "rationale": "`x == 0` 的结果为 `true`。对于 `||`，左侧已经为真时，整个条件必为真，因此发生短路，右侧的 `x++ > 0` 不会执行。`x` 保持初始值 `0`，所以题干说法正确。"
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "af5fb54c879327ccaa685a0f32e48ab1e8327ee84c1317c49ff505d1e1fd0478",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题干明确要求判断代码执行后变量 x 的值是否为 0，代码完整且无需额外输入；`||` 左侧条件和右侧自增表达式清晰体现考查重点。",
+                "location": "prompt 代码与判断陈述"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "静态推导正确：初始 `x == 0` 为 true，`||` 已可确定整体结果，因此短路跳过 `x++ > 0`，x 保持为 0。答案 true、解析与 Java 短路语义一致，未发现边界或反例。",
+                "location": "answer、rationale及代码第2行"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "直接覆盖教师指定的 `java.condition`，具体考查逻辑或的短路行为及右侧自增副作用，符合教材关于条件判断和逻辑运算的范围。",
+                "location": "concept、requirements及代码第2行"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "题目为单个短代码判断，难度与标准级别及 Java 初学者定位相符。已提供的 prior_prompts主要考查关系运算、if分支、范围条件和分支顺序，未发现与本题在短路加右侧自增这一核心任务、参数关系或推理结构上的原题或近重复。",
+                "location": "assessment.difficulty、prior_prompts及整题"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "解析先说明 `x == 0` 为 true，再说明 `||` 因左侧为真而短路，最后推出右侧自增不执行且 x 保持为 0，推理链与代码逐步一致。",
+                "location": "rationale"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一判断题，仅设置一个明确目标，不涉及多个知识点或题型的组合设计。",
+                "location": "candidate.items[0]"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "before_revision": {
+            "question": {
+              "outcome": "question",
+              "items": [
+                {
+                  "type": "boolean",
+                  "prompt": "判断正误：执行下面的 Java 代码后，变量 `x` 的值为 `0`。\n\n```java\nint x = 0;\nboolean result = (x > 0) && (x++ > 0);\n```",
+                  "concept": "java.condition",
+                  "quote": "&& 和 || 在结果已经确定时会跳过右侧表达式，称为短路",
+                  "answer": false,
+                  "rationale": "`x > 0` 的结果为 `false`。对于 `&&`，左侧已经为假时，整个条件必为假，因此发生短路，右侧的 `x++ > 0` 不会执行。`x` 保持初始值 `0`，所以“执行后 x 的值为 0”这一说法是正确的。"
+                }
+              ]
+            },
+            "review": {
+              "question_sha256": "15554693a3c9f56b5e002a06012812cfc41dc48a8c42b62c3aa280e1b99ab2d4",
+              "checks": [
+                {
+                  "dimension": "clarity",
+                  "status": "pass",
+                  "reason": "题干明确给出完整 Java 代码，并要求判断执行后变量 x 的值；代码中的初始值、短路条件和自增表达式均清楚，未引入输入或边界歧义。",
+                  "location": "prompt"
+                },
+                {
+                  "dimension": "correctness",
+                  "status": "fail",
+                  "reason": "静态推导可知 x > 0 为 false，&& 发生短路，x++ 不执行，因此 x 最终为 0，题干陈述应判断为 true；但 answer 字段为 false，与代码结果及 rationale 矛盾。",
+                  "location": "answer；candidate.rationale"
+                },
+                {
+                  "dimension": "target_alignment",
+                  "status": "pass",
+                  "reason": "题目直接考查 && 的短路行为以及右侧自增表达式是否执行，符合允许概念 java.condition、教师指定的“短路与右侧自增”重点和教材关于逻辑运算的内容。",
+                  "location": "prompt；request.requirements；课程资料5.5—5.7"
+                },
+                {
+                  "dimension": "student_fit",
+                  "status": "pass",
+                  "reason": "面向 Java 初学者的单个标准难度判断题，所需知识限于布尔条件、&& 短路和后缀自增，符合课程层次。已提供的 prior_prompts 涉及关系运算、if 分支、范围条件和分支顺序，未发现与本题相同的短路加右侧自增任务、参数关系或推理结构。",
+                  "location": "prompt；request.assessment；request.prior_prompts"
+                },
+                {
+                  "dimension": "explanation",
+                  "status": "fail",
+                  "reason": "rationale 的推理过程正确，并明确得出变量 x 保持为 0、题干说法正确，但最终 answer=false；解析结论与答案字段不一致，必须将 answer 改为 true，或改写题干为“x 的值不为 0”等与 false 一致的陈述。",
+                  "location": "candidate.answer；candidate.rationale"
+                },
+                {
+                  "dimension": "combination",
+                  "status": "not_applicable",
+                  "reason": "本题为单一知识目标的独立判断题，不涉及多个题目或知识点的组合设计。",
+                  "location": "candidate.items[0]"
+                }
+              ]
+            }
+          },
+          "rubric": "答对得 5 分，答错或未答得 0 分。"
+        },
+        {
+          "number": 6,
+          "type": "boolean",
+          "points": 5,
+          "difficulty": "standard",
+          "requests": 2,
+          "request_states": [
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 6592,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查switch的break与贯穿。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.4 switch",
+          "source_span": [
+            1169,
+            1213
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "boolean",
+                "prompt": "判断正误：执行下面的 Java 代码时，输入整数 `day = 2`，程序会输出两行：`工作日` 和 `请按时打卡`。\n\n```java\nint day = 2;\nswitch (day) {\n    case 1:\n    case 2:\n        System.out.println(\"工作日\");\n    case 3:\n        System.out.println(\"请按时打卡\");\n        break;\n    default:\n        System.out.println(\"其他日期\");\n}\n```",
+                "concept": "java.condition",
+                "quote": "传统冒号形式的 case 通常使用 break 结束，否则执行可能继续进入后面的 case",
+                "answer": true,
+                "rationale": "判断为正确。`day` 的值为 2，因此从 `case 2` 开始执行，先输出“工作日”。由于 `case 2` 后没有 `break`，程序会继续贯穿到后面的 `case 3`，再输出“请按时打卡”；随后执行该分支中的 `break`，退出 `switch`，不会执行 `default`。"
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "cb53d467321f4d75a92b0c4af432624bc6aeba35b7dc96c60531264789fd9ac7",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题干明确给出整数 day 的值、传统冒号形式 switch 代码及需要判断的输出；case 2 缺少 break、贯穿到 case 3 的关键条件清晰，边界和输入类型不存在歧义。",
+                "location": "prompt"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "静态推导正确：day 为 2 时从 case 2 开始，输出“工作日”，随后因缺少 break 继续执行 case 3，输出“请按时打卡”，再由 break 退出 switch，不执行 default。答案与解析一致。",
+                "location": "answer；rationale"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "直接考查教材第5.4节传统 switch 中 case 缺少 break 导致贯穿的行为，符合允许的 java.condition 知识点、布尔判断题型和标准难度要求。",
+                "location": "prompt；requirements；course资料5.4"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "面向 Java 初学者，代码仅使用整数和 switch 条件分支，认知负荷适中。与已提供的 prior_prompts 相比，未发现相同或近重复的 switch 贯穿任务、参数关系、推理结构或样例组合；已有题目主要考查关系运算、if 分支、边界和短路逻辑。",
+                "location": "prompt；prior_prompts"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "解析逐步说明了 day=2 的匹配位置、case 2 到 case 3 的贯穿、break 的退出效果以及 default 不执行，和代码及判断结论完全一致。",
+                "location": "rationale；quote"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一目标的判断题，不涉及多个知识点或题型组合。",
+                "location": "candidate.items[0]"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "rubric": "答对得 5 分，答错或未答得 0 分。"
+        },
+        {
+          "number": 7,
+          "type": "short_answer",
+          "points": 10,
+          "difficulty": "standard",
+          "requests": 4,
+          "request_states": [
+            "accepted",
+            "accepted",
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 16717,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查用德摩根规律改写并解释否定条件。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.5—5.7 逻辑运算与布尔变量",
+          "source_span": [
+            1451,
+            1472
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "short_answer",
+                "prompt": "阅读下面的 Java 条件：\n\n```java\nboolean allowed = !(age < 18 || score < 60);\n```\n\n某同学认为它等价于：\n\n```java\nboolean allowed = age >= 18 || score >= 60;\n```\n\n请完成以下内容：\n\n1. 判断这两个条件是否等价，并说明理由。\n2. 使用德摩根规律，将原条件改写为不含整体否定符号 `!` 的 Java 条件表达式。\n3. 分别判断以下两组数据中 `allowed` 的值，并说明依据：\n   - `age = 20`，`score = 55`\n   - `age = 16`，`score = 80`",
+                "concept": "java.condition",
+                "quote": "!(a || b) 等价于 !a && !b",
+                "answer": "1. 两个条件不等价。原条件 `!(age < 18 || score < 60)` 取反后，要求两个被否定的条件都不成立；而同学写的条件使用 `||`，只要年龄或分数有一项达标就会得到 `true`。\n2. 根据德摩根规律，原条件等价于 `age >= 18 && score >= 60`。\n3. 当 `age = 20`、`score = 55` 时，`age >= 18` 为 `true`，但 `score >= 60` 为 `false`，由于使用 `&&`，`allowed` 为 `false`。当 `age = 16`、`score = 80` 时，`age >= 18` 为 `false`，`score >= 60` 为 `true`，由于使用 `&&`，`allowed` 仍为 `false`。",
+                "rationale": "原条件可设 a 为 `age < 18`，b 为 `score < 60`，则 `!(a || b)` 依据德摩根规律等价于 `!a && !b`。关系运算取反后，`!(age < 18)` 为 `age >= 18`，`!(score < 60)` 为 `score >= 60`，所以正确改写为 `age >= 18 && score >= 60`。同学答案使用 `||`，会错误地允许只有年龄达标或只有分数达标的情况，因此不等价。两组数据分别各有一个条件不满足，均应为 `false`。评分要点：正确判断两个条件不等价；正确应用 `!(a || b)` 的德摩根变换；正确处理 `<` 取反为 `>=`；正确判断两组数据。未运行代码，依据静态推导审核。"
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "17b21760b7946f6ee6bbbf1452a46c939e413eb9148d4d47779545fd74bd2338",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题干明确给出原条件、待判断的等价条件、德摩根改写任务和两组具体数据；变量类型及边界语义不影响本题判断，作答要求清晰。",
+                "location": "prompt全文"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "答案正确应用 !(a || b) 等价于 !a && !b，并正确将 !(age < 18) 与 !(score < 60) 分别改写为 age >= 18 和 score >= 60。两组数据中各有一个条件不满足，因此 allowed 均为 false；答案、解析和样例推导一致。",
+                "location": "answer第1—3项；rationale全文"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "题目直接考查 java.condition 中的逻辑组合、关系运算边界和德摩根规律，符合教师指定的第5章内容、标准难度及单道10分简答题要求，未引入范围外知识。",
+                "location": "prompt、concept_context、requirements"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "面向Java初学者，任务要求适中，先判断等价性再完成逻辑变换并验证反例，能够覆盖标准难度的条件推理。与已提供的 prior_prompts 相比，虽同属条件与逻辑知识，但没有复用其具体任务、参数关系或样例组合；本题核心是德摩根规律改写否定复合条件，具有实质差异。",
+                "location": "prompt；prior_prompts第1—6项"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "解析明确设定 a、b，说明德摩根变换、关系运算取反和两组数据的判断，且与候选答案及题干完全一致；没有声称执行代码或伪造运行结果。",
+                "location": "rationale、answer全文"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一目标的简答题，未涉及多个题目或知识点的组合设计。",
+                "location": "items仅包含1道题"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "before_revision": {
+            "question": {
+              "outcome": "question",
+              "items": [
+                {
+                  "type": "short_answer",
+                  "prompt": "设 `int x` 表示一个整数。某程序要求：当 `x` 不在闭区间 [10, 20] 内时输出“越界”。请完成以下内容：\n\n1. 写出一个直接表示“`x` 在闭区间 [10, 20] 内”的 Java 条件表达式。\n2. 使用德摩根规律，将“`x` 不在闭区间 [10, 20] 内”写成不使用整体否定符号 `!` 的 Java 条件表达式。\n3. 说明为什么 `x = 10` 和 `x = 20` 不应输出“越界”，并分别说明 `x = 9` 和 `x = 21` 的判断结果。",
+                  "concept": "java.condition",
+                  "quote": "对复合条件取反时，可用德摩根规律检查：!(a && b) 等价于 !a || !b，!(a || b) 等价于 !a && !b",
+                  "answer": "1. `x >= 10 && x <= 20`\n2. `x < 10 || x > 20`\n3. 闭区间包含两个端点，因此 `x = 10` 满足 `x >= 10`，`x = 20` 满足 `x <= 20`，二者都在区间内，不应输出“越界”。`x = 9` 满足 `x < 10`，判断为越界；`x = 21` 满足 `x > 20`，判断为越界。这里使用了 `!(x >= 10 && x <= 20)` 等价于 `!(x >= 10) || !(x <= 20)`，即 `x < 10 || x > 20`。",
+                  "rationale": "答案同时覆盖闭区间边界和德摩根规律。闭区间 [10, 20] 要求两个条件同时成立，因此区间内条件为 `x >= 10 && x <= 20`。对其整体取反后，依据 `!(a && b) == !a || !b`，得到 `x < 10 || x > 20`，其中关系运算取反时分别将 `>=` 变为 `<`、将 `<=` 变为 `>`。评分要点：正确写出区间内条件；正确应用德摩根规律并写出越界条件；准确解释 10、20、9、21 四个边界及邻近值。未执行代码运行；依据静态推导审核。"
+                }
+              ]
+            },
+            "review": {
+              "question_sha256": "5b0b2555a30dbe1c625acdeef33d5e305bcb2d0d2caa0c89102a87c88c3933ab",
+              "checks": [
+                {
+                  "dimension": "clarity",
+                  "status": "pass",
+                  "reason": "题干明确给出整数变量、闭区间含义和三项作答要求，边界值与邻近值均指定，表达式书写限制清楚；短答题无需额外输入输出样例。",
+                  "location": "prompt全文"
+                },
+                {
+                  "dimension": "correctness",
+                  "status": "pass",
+                  "reason": "答案静态推导正确：闭区间内为x >= 10 && x <= 20，依据德摩根规律及关系运算取反可得x < 10 || x > 20；对10、20、9、21的判断均正确，未发现反例。",
+                  "location": "answer第1—3项；rationale"
+                },
+                {
+                  "dimension": "target_alignment",
+                  "status": "pass",
+                  "reason": "直接覆盖java.condition中的比较运算、逻辑组合、边界等号和德摩根规律，符合教师指定的重点；题型为short_answer，数量1、分值10、标准难度与assessment一致。",
+                  "location": "candidate.items[0]；request.requirements；request.assessment"
+                },
+                {
+                  "dimension": "student_fit",
+                  "status": "fail",
+                  "reason": "虽然当前题增加了“写出区间内条件、展开整体否定并解释四个值”等要求，但与prior_prompts中的题目“设int x……判断x位于闭区间[0,100]之外”共享闭区间外判定的核心任务、参数关系和边界推理结构，仅改变区间数值并扩展作答内容，构成近重复。应保留德摩根目标，改用不同任务结构，例如给出含!的完整Java条件，让学生找出错误并修正，或比较两个条件在多个分支中的等价性。",
+                  "location": "prior_prompts第3项；prompt全文"
+                },
+                {
+                  "dimension": "explanation",
+                  "status": "pass",
+                  "reason": "rationale与answer及quote一致，解释了闭区间端点、两个条件需同时成立、德摩根变换以及关系运算符取反；未声称执行代码，且明确说明依据静态推导审核。",
+                  "location": "answer第3项；quote；rationale"
+                },
+                {
+                  "dimension": "combination",
+                  "status": "not_applicable",
+                  "reason": "本资源仅包含一道单目标短答题，不涉及多题知识点或题型组合，因此组合意义不适用。",
+                  "location": "candidate.items仅含1题"
+                }
+              ]
+            }
+          },
+          "rubric": "结论准确 5 分，推理完整 3 分，表达清晰 2 分。"
+        },
+        {
+          "number": 8,
+          "type": "short_answer",
+          "points": 10,
+          "difficulty": "standard",
+          "requests": 2,
+          "request_states": [
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 8814,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查说明两组边界测试为何能发现嵌套分支中的错误。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.1 关系运算",
+          "source_span": [
+            616,
+            641
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "short_answer",
+                "prompt": "某商店根据整数订单金额 `amount` 判断优惠等级，规定：金额小于 100 元为“无优惠”；100～199 元为“基础优惠”；200 元及以上为“高级优惠”。某同学使用嵌套条件编写了下面的代码：\n\n```java\nif (amount > 100) {\n    if (amount >= 200) {\n        System.out.println(\"高级优惠\");\n    } else {\n        System.out.println(\"基础优惠\");\n    }\n} else {\n    System.out.println(\"无优惠\");\n}\n```\n\n请说明应设计哪两组边界测试来检查这段嵌套分支是否正确，并分别指出每组测试要关注的边界值及其相邻值。结合题目规定说明：为什么测试 `amount = 99、100、101` 能发现第一层条件的错误，为什么测试 `amount = 199、200、201` 能发现第二层条件或嵌套范围处理的错误？最后指出这段代码中的错误，并给出正确的两个条件表达式。",
+                "concept": "java.condition",
+                "quote": "应关注阈值本身是否归入条件，不能只试比阈值大或小的值",
+                "answer": "第一组应测试 `amount = 99、100、101`，围绕第一层阈值 100 检查：99 应输出“无优惠”，100 和 101 应输出“基础优惠”。这组测试能发现 `amount > 100` 的错误，因为金额恰好为 100 时，正确结果应进入优惠分支，但原代码会进入 `else`，输出“无优惠”。\n\n第二组应测试 `amount = 199、200、201`，围绕第二层阈值 200 检查：199 应输出“基础优惠”，200 和 201 应输出“高级优惠”。这组测试能检查第二层条件是否把 200 纳入高级优惠，以及嵌套分支的范围是否正确。\n\n代码中的错误是第一层把应为 `amount >= 100` 的条件写成了 `amount > 100`。正确的两个条件表达式是：\n\n```java\nif (amount >= 100) {\n    if (amount >= 200) {\n        System.out.println(\"高级优惠\");\n    } else {\n        System.out.println(\"基础优惠\");\n    }\n} else {\n    System.out.println(\"无优惠\");\n}\n```\n\n第二层 `amount >= 200` 本身是正确的。",
+                "rationale": "本题考查关系运算中的边界等号、嵌套分支的范围覆盖以及边界测试设计。第一组以 100 为中心覆盖阈值以下、恰好等于阈值和阈值以上，能够暴露第一层误写为 `>` 的问题；第二组以 200 为中心进行同样的三点测试，能够核对第二层是否正确包含 200，并检查进入嵌套分支后的分类范围。答案必须明确指出 100 应属于优惠范围，200 应属于高级优惠范围，并给出 `amount >= 100` 与 `amount >= 200`。"
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "ba79d1bd40906737bb97852c0feb473e47a834f5d589e8db36a4824a4219beab",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题干明确给出三个金额区间、嵌套条件代码、两组测试任务及需要说明的边界值；候选答案逐一说明了99/100/101和199/200/201的关注点，表述基本清晰。",
+                "location": "prompt与answer全文"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "静态推导一致：99输出“无优惠”，100和101在原代码中分别暴露第一层使用>的错误；199、200、201分别对应基础、高级、高级。修正为amount >= 100和amount >= 200后，三个区间覆盖完整且互斥。",
+                "location": "answer中的测试结果、错误定位及Java代码块"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "内容直接考查java.condition中的关系运算符边界等号、if嵌套分支和边界测试，符合教材第5章及教师要求的标准难度；没有引入超出范围的知识。",
+                "location": "concept、prompt与requirements"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "面向Java初学者，使用整数和条件分支，要求通过具体边界值推理而非复杂实现。对照prior_prompts，虽然同属条件判断主题，但本题的核心任务是设计嵌套分支的边界测试并定位阈值错误，不是对已有题目的改名或近重复。",
+                "location": "prompt与prior_prompts"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "解析与题干及修正代码一致，明确指出100应进入优惠分支、200应进入高级优惠分支，并准确说明第一层错误为将>=写成>；第二层表达式保持不变。",
+                "location": "answer全文"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本题为单一知识目标下的边界测试与条件错误诊断，不需评价多题或多模块组合。",
+                "location": "assessment.sections与target_concept_ids"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "rubric": "结论准确 5 分，推理完整 3 分，表达清晰 2 分。"
+        },
+        {
+          "number": 9,
+          "type": "code_text",
+          "points": 25,
+          "difficulty": "challenge",
+          "requests": 2,
+          "request_states": [
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 9899,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查按两个传感器的整数读数与报警优先级给出唯一状态，需校验范围和等号。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.8—5.10 布尔方法、输入校验与综合应用",
+          "source_span": [
+            1696,
+            1727
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "code_text",
+                "prompt": "某设备有温度传感器和烟雾传感器，读取两个整数：温度 `temperature`（单位：摄氏度）和烟雾浓度 `smoke`（单位：ppm）。请根据以下规则输出设备状态：\n\n1. 如果 `temperature` 不在 `-50` 到 `100`（含边界）之间，或 `smoke` 不在 `0` 到 `1000`（含边界）之间，输出 `INVALID`。\n2. 输入合法时，按报警优先级从高到低判断：\n   - 若 `temperature >= 70` 或 `smoke >= 800`，输出 `CRITICAL`；\n   - 否则，若 `temperature >= 40` 或 `smoke >= 300`，输出 `WARNING`；\n   - 否则输出 `NORMAL`。\n\n要求使用 Java 编写程序，从标准输入读取两个整数并向标准输出输出一个状态单词。报警判断必须遵循上述优先级：满足高等级条件时不能再输出较低等级。边界值必须按照题目规定处理。\n\n输入格式：\n一行包含两个整数 `temperature` 和 `smoke`，中间用空格分隔。\n\n输出格式：\n输出一个单词：`INVALID`、`CRITICAL`、`WARNING` 或 `NORMAL`。\n\n数据范围：\n`-1000 <= temperature <= 1000`，`-1000 <= smoke <= 2000`。\n\n样例1：\n输入：\n70 100\n输出：\nCRITICAL\n\n样例2：\n输入：\n39 300\n输出：\nWARNING\n\n样例3：\n输入：\n101 0\n输出：\nINVALID\n\n样例4：\n输入：\n20 100\n输出：\nNORMAL",
+                "concept": "java.condition",
+                "quote": "综合练习时，先把文字要求转为互斥、覆盖完整的条件，再选择实现方式",
+                "answer": "import java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n        int temperature = scanner.nextInt();\n        int smoke = scanner.nextInt();\n\n        if (temperature < -50 || temperature > 100\n                || smoke < 0 || smoke > 1000) {\n            System.out.println(\"INVALID\");\n        } else if (temperature >= 70 || smoke >= 800) {\n            System.out.println(\"CRITICAL\");\n        } else if (temperature >= 40 || smoke >= 300) {\n            System.out.println(\"WARNING\");\n        } else {\n            System.out.println(\"NORMAL\");\n        }\n    }\n}",
+                "rationale": "参考实现先用 `temperature < -50 || temperature > 100 || smoke < 0 || smoke > 1000` 检查合法范围，严格包含 -50、100、0 和 1000 这些边界；任一传感器越界就输出 INVALID。输入合法后，先判断最高优先级条件 `temperature >= 70 || smoke >= 800`，再判断 WARNING 条件，因此同时满足 CRITICAL 和 WARNING 时只会输出 CRITICAL；两个条件都不满足时输出 NORMAL。四个分支互斥且覆盖全部合法与非法情况。\n\n正确性依据：若任一读数越界，第一分支成立，输出 INVALID；若读数均合法且满足任一 CRITICAL 条件，第二分支成立，输出 CRITICAL；若前两类条件均不成立但满足任一 WARNING 条件，第三分支成立，输出 WARNING；若前三类条件均不成立，只能属于正常状态，输出 NORMAL。由于使用 `else if`，前面已成立时不会进入较低优先级分支。\n\n边界核对：温度 -50 和 100 合法，-51 和 101 非法；烟雾浓度 0 和 1000 合法，-1 和 1001 非法；温度 70、烟雾 800 触发 CRITICAL；温度 40、烟雾 300 在未触发 CRITICAL 时触发 WARNING。样例1中温度等于70，输出 CRITICAL；样例2中烟雾等于300且未达到更高等级，输出 WARNING；样例3温度为101越界，输出 INVALID；样例4未达到任何报警阈值，输出 NORMAL。\n\n时间复杂度为 O(1)，空间复杂度为 O(1)（不计输入输出系统自身缓冲）。所有读数和比较均使用 int；题目给出的范围远小于 int 上限，不需要 long。代码仅使用 Scanner、整数、逻辑运算和条件分支，符合目标知识范围。静态核对了输入格式、四个样例、边界处理、优先级和输出字符串；未执行程序。"
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "a6ad47599288fa9a801b28b57bf5450cea7e59d65e847a75e86eae85f7ac740b",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题目明确给出了两个整数的含义、合法范围、报警阈值、优先级、输入输出格式及四个样例，并特别说明了边界值和高等级优先规则。数据范围与合法性范围区分清楚，不影响作答。",
+                "location": "prompt 全文，尤其是“规则”“输入格式”“输出格式”和“数据范围”部分"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "代码先检查温度和烟雾浓度是否越界，使用 <=/>= 正确包含合法边界；随后按 CRITICAL、WARNING、NORMAL 顺序使用 else if 判断，满足高等级时不会落入低等级。样例可静态推导为：70 100 输出 CRITICAL，39 300 输出 WARNING，101 0 输出 INVALID，20 100 输出 NORMAL。参考解析与代码一致；本项为静态审阅，未执行程序。",
+                "location": "answer 的范围校验与 if/else if 分支；prompt 的四个样例；rationale 的边界核对"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "实际任务直接考查比较运算、>=/<、||、if/else if/else、边界处理和条件优先级，均属于 allowed_concept_ids 中的 java.condition 及课程第5章范围。仅使用 Scanner、int、逻辑运算和条件分支，没有引入不必要的高级知识；单题代码题与 25 分、挑战难度的资源配置相符。",
+                "location": "request.allowed_concept_ids、requirements、concept_context，以及 answer"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "面向全班 Java 初学者时，题目要求综合组织多个条件，符合教师指定的 challenge 难度和课程综合应用目标。与 prior_prompts 中的关系表达式识别、错误代码阅读、德摩根规律和边界测试题相比，本题要求从输入读取两个传感器值并实现多状态分类、范围校验与优先级控制，任务和关键实现结构有实质变化，未发现原题或近重复。",
+                "location": "request.assessment、requirements、prior_prompts，以及 candidate.prompt"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "rationale 解释了范围校验、优先级、互斥覆盖、边界值、样例结果及复杂度，并与 answer 中的具体条件和分支顺序一致；没有把静态检查表述为实际运行测试，也未声称存在学生掌握证据。",
+                "location": "candidate.rationale 与 candidate.answer"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本资源仅包含一道、一个目标知识点的 code_text 题，不涉及多题组合或跨题能力覆盖；无需评价题目之间的组合意义。",
+                "location": "candidate.items 仅包含一个条目；request.sections.count 为 1"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "rubric": "核心功能正确 12 分，边界处理正确 8 分，代码清晰规范 5 分。"
+        },
+        {
+          "number": 10,
+          "type": "code_text",
+          "points": 25,
+          "difficulty": "challenge",
+          "requests": 2,
+          "request_states": [
+            "accepted",
+            "accepted"
+          ],
+          "reported_tokens": 11521,
+          "requirement": "面向 Java 初学者，中文出题，紧扣教材第5章。仅生成当前一道题，独立成题，题干不写题号、分值或难度。重点考查按时间区间判断是否允许进入，涉及跨午夜、端点和无效输入，明确所有规则。简洁明确，程序题只用整数与条件分支，保证输入个数和类型，写清输入输出及样例，逐项核对答案和边界。",
+          "section": "5.8—5.10 布尔方法、输入校验与综合应用",
+          "source_span": [
+            1591,
+            1605
+          ],
+          "question": {
+            "outcome": "question",
+            "items": [
+              {
+                "type": "code_text",
+                "prompt": "请使用 Java 编写程序，根据时间区间判断某时刻是否允许进入。\n\n规则如下：\n1. 输入六个整数，依次表示允许进入区间的开始时刻 `startHour startMinute`、结束时刻 `endHour endMinute`，以及待判断时刻 `checkHour checkMinute`。\n2. 小时必须在 0～23 之间，分钟必须在 0～59 之间。只要任意一个数越界，就输出 `INVALID`。\n3. 允许进入的时间区间采用“左闭右开”规则：包含开始时刻，不包含结束时刻。\n4. 如果开始时刻早于结束时刻，允许进入的条件是：待判断时刻不早于开始时刻且早于结束时刻。例如，`09:00` 到 `17:30` 包含 `09:00`，但不包含 `17:30`。\n5. 如果开始时刻晚于结束时刻，表示区间跨越午夜。例如，`22:00` 到 `02:00` 表示当天 `22:00` 起至次日 `02:00` 前，允许进入 `22:00` 和 `01:59`，不允许进入 `02:00` 和 `12:00`。\n6. 如果开始时刻等于结束时刻，表示没有允许进入的时段，输出 `DENIED`。\n7. 输入合法且待判断时刻在允许区间内，输出 `ALLOWED`；否则输出 `DENIED`。\n\n输入格式：\n一行包含六个整数：`startHour startMinute endHour endMinute checkHour checkMinute`，整数之间用空格分隔。\n\n输出格式：\n输出一个单词：`ALLOWED`、`DENIED` 或 `INVALID`。\n\n数据范围：\n每个输入整数的绝对值不超过 100000，但程序必须按照题目规定检查小时和分钟的合法范围。\n\n样例1：\n输入：\n09 00 17 30 17 30\n输出：\nDENIED\n\n样例2：\n输入：\n22 00 02 00 01 59\n输出：\nALLOWED\n\n样例3：\n输入：\n22 00 02 00 12 00\n输出：\nDENIED\n\n样例4：\n输入：\n24 00 02 00 01 00\n输出：\nINVALID\n\n要求：只能使用整数、比较运算、逻辑运算和条件分支完成判断，不需要使用数组、循环或自定义类。",
+                "concept": "java.condition",
+                "quote": "输入校验要先明确合法范围与边界",
+                "answer": "import java.util.Scanner;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner scanner = new Scanner(System.in);\n\n        int startHour = scanner.nextInt();\n        int startMinute = scanner.nextInt();\n        int endHour = scanner.nextInt();\n        int endMinute = scanner.nextInt();\n        int checkHour = scanner.nextInt();\n        int checkMinute = scanner.nextInt();\n\n        boolean valid = startHour >= 0 && startHour <= 23\n                && endHour >= 0 && endHour <= 23\n                && checkHour >= 0 && checkHour <= 23\n                && startMinute >= 0 && startMinute <= 59\n                && endMinute >= 0 && endMinute <= 59\n                && checkMinute >= 0 && checkMinute <= 59;\n\n        if (!valid) {\n            System.out.println(\"INVALID\");\n            return;\n        }\n\n        int start = startHour * 60 + startMinute;\n        int end = endHour * 60 + endMinute;\n        int check = checkHour * 60 + checkMinute;\n        boolean allowed;\n\n        if (start < end) {\n            allowed = check >= start && check < end;\n        } else if (start > end) {\n            allowed = check >= start || check < end;\n        } else {\n            allowed = false;\n        }\n\n        if (allowed) {\n            System.out.println(\"ALLOWED\");\n        } else {\n            System.out.println(\"DENIED\");\n        }\n    }\n}",
+                "rationale": "将每个时刻转换为当天从 00:00 起经过的分钟数，范围为 0 到 1439，便于统一比较。首先用 && 检查三个时刻的小时和分钟是否分别落在题目规定的闭区间内；任一条件不成立就输出 INVALID，并且不继续进行时间区间判断。\n\n当 start < end 时，区间不跨午夜，条件为 check >= start && check < end，准确体现左闭右开：开始时刻可以进入，结束时刻不能进入。当 start > end 时，区间跨午夜，允许时刻位于开始时刻之后，或位于午夜至结束时刻之前，因此使用 check >= start || check < end。当 start == end 时，题目明确规定没有允许时段，直接令 allowed 为 false。\n\n正确性说明：输入非法时，valid 为 false，程序输出 INVALID，符合规则。输入合法时，三种开始和结束关系 start < end、start > end、start == end 恰好覆盖全部情况且互不重叠。第一种分支判断普通区间的左闭右开范围；第二种分支判断跨午夜区间的两个连续部分；第三种分支拒绝空区间。因此所有合法输入都会按规定输出 ALLOWED 或 DENIED。样例1验证结束端点不包含，样例2验证跨午夜区间，样例3验证跨午夜区间之外的时刻，样例4验证非法小时。\n\n边界重点包括小时 0、23，分钟 0、59，开始时刻、结束时刻及其相邻分钟，以及开始时刻等于结束时刻的情况。所有计算的最大值为 23 * 60 + 59 = 1439，int 足够；没有乘法溢出风险。输入仅保存六个 int 和少量 boolean、int 变量，辅助空间为 O(1)，输出为一个单词，时间复杂度为 O(1)。参考代码使用 Scanner 读取题目保证存在且类型正确的六个整数；题目要求的标准输入输出、边界和样例已按代码逻辑静态核对，未执行程序。"
+              }
+            ]
+          },
+          "review": {
+            "question_sha256": "3f83e1bbcc36eee3bef1c2b2a750da19820f543bed5400e8267d4c4ef26fb0d8",
+            "checks": [
+              {
+                "dimension": "clarity",
+                "status": "pass",
+                "reason": "题目明确规定了六个输入值的顺序、小时和分钟的合法范围、左闭右开区间、跨午夜情形、开始等于结束时的处理，以及三种输出。样例覆盖了结束端点、跨午夜内外、非法小时等关键边界。",
+                "location": "prompt第1—7条、输入输出格式及样例1—4"
+              },
+              {
+                "dimension": "correctness",
+                "status": "pass",
+                "reason": "静态审阅代码与题意一致：先用逻辑与检查全部时间字段，非法时输出INVALID；合法后将时刻转换为分钟数，并分别处理start小于、 大于、等于end的三种互斥情形。普通区间使用check >= start && check < end，跨午夜使用check >= start || check < end，等值时拒绝进入。重新推导样例1—4均与题目输出一致，未发现边界反例。此结论为静态审阅，未执行程序。",
+                "location": "answer中的valid校验及if (start < end)、else if (start > end)、else分支"
+              },
+              {
+                "dimension": "target_alignment",
+                "status": "pass",
+                "reason": "题目实际考查比较运算、&&与||逻辑组合、布尔变量、if/else分支及输入边界校验，均属于教师允许的java.condition和教材第5章目标；未引入数组、循环或自定义方法等非必要知识。跨午夜和左闭右开规则使条件推理具有挑战性。",
+                "location": "request.allowed_concept_ids、requirements及prompt规则3—7"
+              },
+              {
+                "dimension": "student_fit",
+                "status": "pass",
+                "reason": "课程面向Java初学者且教师明确指定难度为challenge；本题虽然只使用基础条件语句，但包含输入合法性、端点、跨午夜和等值空区间等多层条件，符合挑战难度。与已提供prior_prompts相比，既有题目主要考查单个关系表达式、短路、switch、分支顺序、传感器阈值分类等；本题的核心任务是时间轴区间和跨午夜判定，任务结构、参数关系和关键推理均有实质差异，未发现原题或近重复。",
+                "location": "request.assessment、request.prior_prompts及prompt整体"
+              },
+              {
+                "dimension": "explanation",
+                "status": "pass",
+                "reason": "rationale准确解释了分钟数转换、输入校验、左闭右开边界、跨午夜的两个连续部分以及start等于end的处理，并与参考代码逐分支对应。复杂度和整数范围分析也与代码相符；未声称实际执行程序。",
+                "location": "rationale全文，尤其是“当 start < end”“当 start > end”及“start == end”部分"
+              },
+              {
+                "dimension": "combination",
+                "status": "not_applicable",
+                "reason": "本资源仅包含一道独立代码题，目标集中在java.condition，不存在需要评价的多题组合或跨题编排。",
+                "location": "candidate.items仅包含1道题，assessment.sections.count为1"
+              }
+            ]
+          },
+          "status": "needs_review",
+          "rubric": "核心功能正确 12 分，边界处理正确 8 分，代码清晰规范 5 分。"
+        }
+      ]
+    }
+  ]
+}

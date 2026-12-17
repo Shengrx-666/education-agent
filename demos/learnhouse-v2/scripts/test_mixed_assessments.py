@@ -137,14 +137,18 @@ def submit(qa, binding, expected, label):
              len(evidence["edits"]) == 2 and all(edit["changed_items"] for edit in evidence["edits"]))
 
 
-def run(qa):
+def run(qa, itemwise_luna=False):
     for actor in ("teacher_a", "teacher_b", "student_a", "student_b"):
         qa.login(actor)
     path = f'/courses/{qa.course["id"]}'
     course = qa.get("teacher_a", path)
     qa.course["policy_id"] = course["policy_version_id"]
     targets = [p["id"] for p in course["knowledge_points"] if p["code"] in ("java.boolean", "java.condition")]
-    qa.check("course has both Java concepts", len(targets) == 2)
+    if itemwise_luna:
+        targets = [p["id"] for p in course["knowledge_points"] if p["code"] == "java.condition"]
+        qa.check("course has Java condition", len(targets) == 1)
+    else:
+        qa.check("course has both Java concepts", len(targets) == 2)
     text = (ROOT / "deliverables/03-demo/java-conditionals-teaching-text.md").read_text(encoding="utf-8")
     common = {"policy_version_id": course["policy_version_id"], "knowledge_point_ids": targets}
     source = qa.call("upload course material", "teacher_a", "POST", path + "/resources",
@@ -164,6 +168,9 @@ def run(qa):
         request = {**common, "source_version_id": source_id, "assessment": plan,
                    "mode": "rule_template", "requirement": "按教材生成混合题型，供离线验收。",
                    "budget_limit": 0, "max_attempts": 1}
+        if itemwise_luna:
+            request["saved_assessment"] = "luna-20261217"
+            plan["difficulty"] = "standard"
         etag = qa.get("teacher_a", path)["etag"]
         generation = path + "/generation-runs"
         for actor in ("student_a", "teacher_b"):
@@ -189,8 +196,12 @@ def run(qa):
                  and {k for q in questions for k in q["knowledge_point_ids"]} == set(targets)
                  and all(q["knowledge_point_ids"] and matches_location(text, q["source_locator"])
                          for q in questions))
-        qa.check("instructions and per-item criteria persist",
-                 request["requirement"] in content["body_text"] and all(q["rubric"] for q in questions))
+        if itemwise_luna:
+            qa.check("import preserves reviewed items and criteria", content["title"].startswith("Luna 逐题")
+                     and all(q["rubric"] for q in questions))
+        else:
+            qa.check("instructions and per-item criteria persist",
+                     request["requirement"] in content["body_text"] and all(q["rubric"] for q in questions))
         publication = publish(qa, version)
         public = qa.get("student_a", resource)
         check_student_view(qa, "published resource hides answers and excerpts", public)
@@ -216,6 +227,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--itemwise-luna", action="store_true", help="Replay the saved 20261217 drafts without model calls")
     args = parser.parse_args()
     url = urlparse(args.base_url)
     if url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost"):
@@ -223,4 +235,4 @@ if __name__ == "__main__":
     output = args.output.resolve()
     if output.exists() or not output.is_relative_to(ROOT / ".runtime"):
         parser.error("Specify a new report under .runtime")
-    run(Acceptance(args.base_url, output))
+    run(Acceptance(args.base_url, output), args.itemwise_luna)

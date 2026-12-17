@@ -5590,7 +5590,7 @@
         "additionalProperties": false,
         "properties": {
           "saved_assessment": {
-            "const": "luna-20261216"
+            "enum": ["luna-20261216", "luna-20261217"]
           },
           "source_version_id": {
             "type": "string",
