@@ -1148,17 +1148,17 @@ async def open_exercise_match(course_id: int, binding_id: UUID, resource_version
 @router.get('/evidence/{evidence_id}/content')
 @safe
 async def evidence(evidence_id:UUID,request:Request,actor=Depends(require_actor),db=Depends(get_db_session)):
-    if actor.role not in ('student','teacher'):
+    if actor.role != 'teacher':
         fail('SCOPE_DENIED',403)
     e=b.must(await b.one(db,'SELECT * FROM ea.evidence_event WHERE id=:id AND org_id=:org',id=evidence_id,org=actor.org_id))
     # 笔记的画像授权不等于授予正文访问权限。
-    if e['source_type']=='consented_note' or (actor.role=='student' and actor.user_id!=e['student_id']):
+    if e['source_type']=='consented_note':
         fail('SCOPE_DENIED',403)
     await require_course(db,actor,e['course_id'],action='evidence.read',student_id=e['student_id'])
     result = dict(evidence_id=str(evidence_id), source_type=e['source_type'], etag=b.etag(evidence_id))
     if e['source_type']=='observation' and e['judgment_source']=='self_report':
         # 仅展示主动上报的字段，绝不根据分数推断情绪。
-        feedback = {k:e['summary'][k] for k in ('emotion_state','learning_goal','self_perceived_difficulty','self_report')
+        feedback = {k:e['summary'][k] for k in ('emotion_state','learning_goal','self_perceived_difficulty','self_report','note_text')
                     if k in e['summary']}
         return b.clean(dict(result,observed_at=e['observed_at'],self_report=feedback))
     if e['source_type']!='effective_grade':
@@ -1177,6 +1177,21 @@ async def evidence(evidence_id:UUID,request:Request,actor=Depends(require_actor)
                         question_content=b.visible_content(version['content'],actor),
                         answer_snapshot=submission['answer_snapshot'],
                         effective_grade=dict(grades[0],item_scores=scores)))
+
+
+@router.post('/courses/{course_id}/self-reports')
+@safe
+async def create_self_report(course_id:int,request:Request,actor=Depends(require_actor),db=Depends(get_db_session)):
+    data=await payload(request,'SelfReportCreate')
+    if actor.role!='student':fail('SCOPE_DENIED',403,'仅学生本人可提交情绪与动机反馈')
+    await b.course_row(db,actor,course_id,student_id=actor.user_id)
+    idem_key = request.headers.get('Idempotency-Key') or str(uuid4())
+    async def change():
+        res = await b.record_self_report(db,actor,course_id,data,idem_key)
+        return {'evidence_id':res['evidence_id'],'profile_version_id':res['profile_version_id']}
+    refs=await b.write_once(db,actor,request,'profile.self_report',data,course_id,change)
+    ev_row=b.must(await b.one(db,'SELECT id,knowledge_point_id,observed_at,summary FROM ea.evidence_event WHERE id=:id',id=refs['evidence_id']))
+    return b.clean({'evidence_id':str(ev_row['id']),'profile_version_id':refs.get('profile_version_id'),'course_id':course_id,'student_id':actor.user_id,'knowledge_point_id':str(ev_row['knowledge_point_id']),'observed_at':ev_row['observed_at'],**(ev_row['summary'] or {})})
 
 
 @router.post('/courses/{course_id}/students/{student_id}/interventions')

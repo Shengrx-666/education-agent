@@ -57,3 +57,62 @@ python -B -m unittest discover -s integration/tests -p 'test_learning_progress.p
 | 同难度单题从 60/100 到 100/100 | 教师可见关联题得分上升，复核初测后按最新分数重新计算 |
 
 这些记录用于核对软件行为，未测量真实教学效果。
+
+
+---
+
+## 本周升级补充协议（V2.2）：混合题型 · DeepSeek 双层错误分类 · 五维动态画像与差异化推荐契约
+
+> **对齐基线**：`dfe4e86`（在保留上方全部运行边界、角色权限隔离与 `recommendation_input` 内容寻址快照协议的基础上，向后兼容扩展以下结构化字段，供研究二与研究三联调混合题型、同类题三轴匹配与 A/B/C 差异化推荐）。
+
+### 1. 三方公共基础枚举（A 出题 ↔ B 画像 ↔ C 推荐）
+1. **题型编码（`question_type`）**：
+   * 必选支持：`single_choice`（单选题，自动批阅）、`boolean`（判断题，自动批阅）、`short_answer`（简答题，教师批阅）、`code_text`（编程题，教师批阅）；
+   * 扩展兼容：`multiple_choice`（多选题，自动批阅）、`fill_in_blank`（填空题，标准答案匹配与教师复核）。
+2. **题目难度归一化（`source_difficulty`）**：
+   * 统一归一化为 `'basic'`（兼容 `foundation` / `基础`）、`'medium'`（兼容 `standard` / `中等`）、`'hard'`（兼容 `challenge` / `困难`）、`'unspecified'`（未标注）。
+3. **练习与试卷隔离（`resource_purpose`）**：
+   * `'practice'`（练习，审核后可进入推荐题库）与 `'exam'`（试卷，默认与推荐题库隔离，但批阅生效后的学生分题作答可正常作为画像证据）。
+
+### 2. 双层错误类型分类枚举（支撑“近期错误分析”与“同错误类型匹配”）
+画像分析结合**小题作答内容、错误选项、分题得分（`item_scores`）与教师评语**，禁止仅凭总分扣分判薄弱：
+* **第一层错误根因大类（`error_category`）**：
+  * `knowledge_misunderstanding`（**知识理解错误**）：分支控制流理解错误、概念命题偏差、简答核心评分要点缺失；
+  * `careless_mistake`（**粗心失误**）：主体思路正确，但遗漏临界边界等号（`>=` 写为 `>`）或审题看错常数/方向；
+  * `format_or_syntax`（**格式与语法错误**）：算法逻辑正确，仅输出大小写/空格提示格式不符或表层语法标点遗漏；
+  * `insufficient_evidence`（**当前证据不足**）：仅有扣分而缺乏作答特征或评语支撑，保持 `Unknown`；
+  * `none`（**无错误**）：本题表现正确（`Good`）。
+* **第二层具体错误子类型（`error_subtype`）**：
+  * `branch_logic_error`（条件分支理解错误）
+  * `boundary_omission`（边界条件遗漏）
+  * `concept_misconception`（基础概念理解偏差）
+  * `incomplete_key_point`（简答评分要点缺失）
+  * `output_format_error`（输出格式错误）
+  * `syntax_error`（语法错误）
+  * `misread_prompt`（审题错误）
+  * `insufficient_evidence`（当前证据不足）
+
+### 3. 小题级暴露问题扩展字段（`exposed_issues[]`）
+在授权教师端 `learning-state.exposed_issues` 以及冻结给推荐 Worker 的 `recommendation_input` 画像快照 `profile.exposed_issues` 中，每条问题在保留 `evidence_id`、`submission_id`、`knowledge_point_id`、`concept_code`、`issue_description`、`effective_grade` 的基础上，新增：
+* `item_id`：具体出错小题编号（如 `"q1"`、`"q4"`）；
+* `question_type`：源题型编码（如 `"code_text"`、`"single_choice"`、`"boolean"`、`"short_answer"`）；
+* `source_difficulty`：源题难度（`"basic" | "medium" | "hard" | "unspecified"`）；
+* `error_category` & `error_subtype`：双层错误枚举码（支撑研究三区分**同知识点、同错误类型、同题型/跨题型阶梯**三种匹配关系）；
+* `item_grade`：`{"score": 15.0, "max_score": 25.0, "teacher_feedback": "..."}`；
+* `evidence_quote`：具体错选项、代码片段或评语依据摘录。
+
+### 4. 五维动态画像 + 情绪动机主动反馈结构（`profile_dimensions`）
+在授权教师端 `learning-state.profile_dimensions` 与推荐冻结快照 `profile.profile_dimensions` 中提供以下结构（学生端仅返回不含 `evidence_id` 与内部观察的定性学习小结 `student_profile_overview`）：
+1. **`knowledge_mastery`（知识掌握）**：按知识点输出 `state`、`mastery_tier`（`weak_foundation` / `needs_consolidation` / `stable_basic` / `insufficient_data`）、`by_question_type`、`by_difficulty`、`evaluation` 与 `evidence_ids`。
+2. **`error_patterns`（错误特征）**：输出 `by_category` 三分类统计与 `dominant_subtypes` 高频错误子类型排行（附 `evidence_ids`）。
+3. **`learning_behavior`（学习行为）**：聚合客观作答轮次 `submission_count`、重交/巩固次数、草稿修改保存次数 `total_draft_saves` / `recent_draft_saves`、复核次数与总结。
+4. **`short_term_state`（短期状态）**：最近一次/两次提交的即时得分、暴露的 `recent_error_subtypes` 与焦点知识点。
+5. **`long_term_performance`（长期表现）**：跨轮趋势 `overall_trend`（`improving` / `persistent_error` / `stable_good` / `regressing` / `first_round`）与**两轮前后变化对比 `version_diff_summary`**。
+6. **`affect_and_motivation`（情绪与学习动机）**：通过新增接口 `POST /api/v1/education/courses/{course_id}/self-reports` 采集学生本人主动打卡（落库 `ea.evidence_event`，`source_type='observation'`, `judgment_source='self_report'`，支持 `/evidence/{id}/content` 回查）；**无学生主动打卡时固定保持 `status: "unknown"`，绝不根据成绩推断情绪**。
+
+### 5. 学生 A / B / C 差异化推荐分流对照表
+| 虚拟学生 | 画像特征信号（`profile_dimensions` + `exposed_issues`） | 推荐系统预期匹配策略 |
+| :--- | :--- | :--- |
+| **学生 A（基础概念薄弱）** | `mastery_tier == "weak_foundation"`，`by_category.knowledge_misunderstanding >= 1`（如 `concept_misconception` / `branch_logic_error`） | 优先推荐 `basic` 难度的基础判断题（`boolean`）、单选题（`single_choice`） |
+| **学生 B（边界条件易错）** | `mastery_tier == "needs_consolidation"`，客观基础题正确，近期错误命中 `boundary_omission`（`careless_mistake`） | 推荐针对性边界辨析与编程练习（或按判断→选择→新场景编程阶梯排序） |
+| **学生 C（多次正确完成基础题）** | `mastery_tier == "stable_basic"`，`overall_trend == "stable_good"`，`exposed_issues == []` | 推荐进阶综合练习（`medium`/`hard`）或明确提示基础稳定暂不需补救推荐 |

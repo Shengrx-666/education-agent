@@ -89,3 +89,19 @@ PostgreSQL 桥接层构造评分生效、改分和笔记撤权的领域事件，
 V2.1 已实测 59 项离线测试：研究二 11、集成回归 22、原推荐 13、原画像 8、原增量画像 5，均通过。包含新 live 工厂→重建→原推荐链、撤权、跨课程、来源声明、CLI 与恢复；未使用付费模型、Java 或业务数据库。运行命令见 [模块说明](../README_RESEARCH_TWO.md)。
 
 历史作者记录：修复前 `Ran 200 tests in 24.393s, OK (skipped=3)`，新增样例 11 项。这是历史自测，不是本轮全量复核，也不能支持“200/200 全执行通过”“真实权限已接”或“无任何破坏性变更”的结论。
+
+## 7. V2.2 混合题型动态学生画像与情绪动机采集契约（2026-12-17 增补）
+
+1. **混合题型支持与非唯分数论诊断**：
+   - `profiling/mixed_analyzer.py` 与 `demos/learnhouse-v2/integration/profiling_runner.py` 新增 `MixedSubmissionAnalyzer`、`build_mixed_v2_evidence` 与 `run_mixed_online_profiling`，支持 `single_choice`、`boolean`、`short_answer`、`code_text`（并前向兼容 `multiple_choice`、`fill_in_blank`）。
+   - 输入同时聚合题干、选项、学生作答、参考答案、逐题得分（`ea.evaluation.details->'item_scores'`）、逐题/整卷教师评语与改分记录，严禁仅凭总分或轻微格式扣分直接判定概念薄弱。
+   - 两层错误分类：`error_category`（`knowledge_misunderstanding` / `careless_mistake` / `format_or_syntax` / `insufficient_evidence` / `none`）与 `error_subtype`（`branch_logic_error` / `boundary_omission` / `concept_misconception` / `incomplete_key_point` / `output_format_error` / `syntax_error` / `misread_prompt` / `insufficient_evidence` / `none`）。
+   - `profiling/evidence.py` 的 `ALLOWED_EVIDENCE_KINDS` 扩展支持 `mixed_submission` 与 `self_report`。
+2. **五维画像与跨轮对比（`profile_dimensions`）**：
+   - 教师授权读取 `GET /api/v1/education/courses/{course_id}/students/{student_id}/learning-state` 时返回 `profile_dimensions`（含 `knowledge_mastery` + `mastery_tier`、`error_patterns`、`learning_behavior`、`short_term_state`、`long_term_performance` + `version_diff_summary`、`affect_and_motivation`）与 `self_reports`；每项判断可按 `evidence_id` 回溯至 `GET /api/v1/education/evidence/{evidence_id}/content`。
+   - 学生端保持严格权限隔离与脱敏：不暴露内部 `evidence_id`、`exposed_issues` 或原始 `profile_dimensions`，仅返回脱敏后的 `student_profile_overview`。
+3. **情绪与学习动机主动自报采集入口**：
+   - 新增 `POST /api/v1/education/courses/{course_id}/self-reports`（仅学生本人可调用，Schema：`SelfReportCreate`），复用 `ea.evidence_event`（`source_type='observation'`、`judgment_source='self_report'`，零 `schema.sql` DDL 改动），并零大模型调用成本生成 `trigger_type='rebuild'` 的新 `ea.profile_version`。
+   - 未收到学生主动自报时，`affect_and_motivation.status` 严格保持 `unknown`，绝不从作业分数推断学生情绪。
+4. **下游推荐交接（与模块 C 兼容）**：
+   - 继续通过 `freeze_online_projection` 生成内容寻址冻结快照（`profile_sha256` + `catalog_sha256`）供 `recommendation_input.prepare_versioned_context` 校验消费，详细三方字段约定见 [research-profiling-recommendation-handoff.md](../demos/learnhouse-v2/deliverables/03-demo/research-profiling-recommendation-handoff.md)。

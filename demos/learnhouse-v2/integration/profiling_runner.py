@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -72,6 +72,7 @@ class OnlineProfilingProjection:
     method_version: str
     provenance: str
     model_connection: str
+    profile_dimensions: dict[str, Any] = field(default_factory=dict)
 
 
 def _profiling_core():
@@ -786,6 +787,11 @@ def freeze_online_projection(projection, events, code_to_uuid, *, store, course_
     from profiling_bridge import prepare_research_profile_handoff
 
     catalog = _load_java_catalog(set(code_to_uuid))
+    prof_concepts = projection.profile.get("concepts") if isinstance(projection.profile, Mapping) else {}
+    if isinstance(prof_concepts, Mapping):
+        for c_code in code_to_uuid:
+            if c_code not in catalog["concepts"] and c_code in prof_concepts:
+                catalog["concepts"][c_code] = str(prof_concepts[c_code])
     source = deepcopy(projection.profile)
     source.update(course_id=str(course_id), method_kind="research_prototype")
     exported = export_profile_for_recommendation(source, str(student_id), str(course_id))
@@ -809,8 +815,8 @@ def freeze_online_projection(projection, events, code_to_uuid, *, store, course_
         states[code] = dict(state=point["state"], reason=point["reason"], evidence_ids=list(ids))
         fields["concept_summaries"]["items"][code]["evidence_ids"] = [bindings[rid][code] for rid in ids]
     exported["states"] = states
-    for field in ("observations", "exposed_issues"):
-        for item in fields[field]["items"]:
+    for field_name in ("observations", "exposed_issues"):
+        for item in fields[field_name]["items"]:
             item["evidence_id"] = by_point[(item["submission_id"], item["knowledge_point_id"])]
     version = previous["version"] + 1 if previous else 1
     handoff = prepare_research_profile_handoff(
@@ -822,3 +828,488 @@ def freeze_online_projection(projection, events, code_to_uuid, *, store, course_
     fields.update(handoff["research_fields"])
     fields["profiling_mode"]["mode"] = "fixture" if projection.model_connection == "not_verified_fixture" else "model"
     return handoff, fields
+
+
+def _mixed_core():
+    """惰性加载混合题型分析引擎与受控 API 客户端。"""
+    if str(REPOSITORY) not in sys.path:
+        sys.path.append(str(REPOSITORY))
+    from profiling.api_client import CachedChatClient, read_env, send_chat
+    from profiling.mixed_analyzer import (
+        MIXED_PROMPT_VERSION,
+        SUPPORTED_QUESTION_TYPES,
+        BehaviorStats,
+        FixtureMixedProfilingClient,
+        MixedQuestionItem,
+        MixedSubmissionAnalyzer,
+        MixedSubmissionEvidence,
+        SelfReportRecord,
+        aggregate_five_dimensions,
+        build_handoff_compatible_profile,
+        normalize_difficulty,
+        normalize_resource_purpose,
+    )
+    return (
+        CachedChatClient,
+        read_env,
+        send_chat,
+        MIXED_PROMPT_VERSION,
+        SUPPORTED_QUESTION_TYPES,
+        BehaviorStats,
+        FixtureMixedProfilingClient,
+        MixedQuestionItem,
+        MixedSubmissionAnalyzer,
+        MixedSubmissionEvidence,
+        SelfReportRecord,
+        aggregate_five_dimensions,
+        build_handoff_compatible_profile,
+        normalize_difficulty,
+        normalize_resource_purpose,
+    )
+
+
+def build_mixed_v2_evidence(
+    *,
+    default_evidence_id: str,
+    evidence_ids_by_concept: Mapping[str, str],
+    submission_row: Mapping[str, Any],
+    resource_version_row: Mapping[str, Any],
+    grade_revision_row: Mapping[str, Any],
+    evaluation_row: Mapping[str, Any],
+    kp_uuid_to_code: Mapping[str, str],
+    rubric_criteria: Optional[list[Mapping[str, Any]]] = None,
+    attempt_row: Optional[Mapping[str, Any]] = None,
+    problem_title: str = "",
+    binding_id: Optional[str] = None,
+):
+    """构建支持单选、判断、简答、编程（及扩展多选、填空）的混合题型整卷证据。"""
+    (
+        _,
+        _,
+        _,
+        _,
+        SUPPORTED_QUESTION_TYPES,
+        _,
+        _,
+        MixedQuestionItem,
+        _,
+        MixedSubmissionEvidence,
+        _,
+        _,
+        _,
+        normalize_difficulty,
+        normalize_resource_purpose,
+    ) = _mixed_core()
+
+    content = resource_version_row.get("content") or {}
+    restricted = resource_version_row.get("restricted_content") or {}
+    source_manifest = resource_version_row.get("source_manifest") or {}
+    questions = content.get("questions") or []
+    if not isinstance(questions, list) or not questions:
+        return None
+
+    answers_map = {
+        str(a.get("item_id")): a.get("value")
+        for a in (submission_row.get("answer_snapshot") or {}).get("answers", [])
+        if isinstance(a, Mapping) and a.get("item_id") is not None
+    }
+    ref_map = {
+        str(a.get("item_id")): a
+        for a in (restricted.get("answers") or [])
+        if isinstance(a, Mapping) and a.get("item_id") is not None
+    }
+    criteria_map: dict[str, str] = {}
+    for c in (rubric_criteria or []):
+        if isinstance(c, Mapping) and c.get("item_id"):
+            criteria_map[str(c["item_id"])] = str(c.get("description") or "")
+
+    eval_details = evaluation_row.get("details") or {}
+    if isinstance(eval_details, str):
+        try:
+            eval_details = json.loads(eval_details)
+        except ValueError:
+            eval_details = {}
+    item_scores_raw = eval_details.get("item_scores") or evaluation_row.get("item_scores") or []
+    item_score_map: dict[str, Mapping[str, Any]] = {}
+    if isinstance(item_scores_raw, list):
+        for s_entry in item_scores_raw:
+            if isinstance(s_entry, Mapping) and s_entry.get("item_id") is not None:
+                item_score_map[str(s_entry["item_id"])] = s_entry
+
+    eval_fb_raw = evaluation_row.get("feedback")
+    overall_fb = ""
+    if isinstance(eval_fb_raw, Mapping):
+        overall_fb = str(eval_fb_raw.get("text") or eval_fb_raw.get("reason") or "").strip()
+    elif isinstance(eval_fb_raw, str):
+        overall_fb = eval_fb_raw.strip()
+
+    doc_difficulty = normalize_difficulty(
+        content.get("difficulty") or (source_manifest.get("difficulty") if isinstance(source_manifest, Mapping) else None)
+    )
+    purpose = normalize_resource_purpose(content.get("resource_purpose") or content.get("purpose") or content.get("kind"))
+
+    built_items = []
+    for q in questions:
+        if not isinstance(q, Mapping):
+            continue
+        qtype = str(q.get("type") or "").strip()
+        if qtype not in SUPPORTED_QUESTION_TYPES:
+            continue
+        if qtype == "code_text" and str(q.get("language") or "java").lower() != "java":
+            continue
+        iid = str(q.get("item_id") or "")
+        if not iid:
+            continue
+
+        raw_kps = [str(k) for k in (q.get("knowledge_point_ids") or content.get("knowledge_point_ids") or [])]
+        c_codes: list[str] = []
+        c_uuids: list[str] = []
+        for k_uuid in raw_kps:
+            code = kp_uuid_to_code.get(k_uuid)
+            if code and code not in c_codes:
+                c_codes.append(code)
+                c_uuids.append(k_uuid)
+        if not c_codes:
+            continue
+
+        s_info = item_score_map.get(iid, {})
+        iscore = float(s_info["score"]) if s_info.get("score") is not None else None
+        ifb = str(s_info.get("feedback") or s_info.get("comment") or "").strip()
+        ref_info = ref_map.get(iid, {})
+        choices_tuple = tuple(
+            {"key": str(ch.get("key", "")), "label": str(ch.get("label", ""))}
+            for ch in (q.get("choices") or [])
+            if isinstance(ch, Mapping)
+        )
+        q_diff = normalize_difficulty(q.get("difficulty"))
+        if q_diff == "unspecified":
+            q_diff = doc_difficulty
+
+        q_max = float(q.get("maximum_score") or evaluation_row.get("maximum_score") or 100.0)
+        stu_val = answers_map.get(iid)
+        ref_val = ref_info.get("value")
+        if iscore is None and len(questions) == 1 and evaluation_row.get("score") is not None:
+            iscore = float(evaluation_row["score"])
+        elif iscore is None and ref_val is not None and qtype in ("boolean", "single_choice", "multiple_choice"):
+            if qtype == "multiple_choice" and isinstance(stu_val, list) and isinstance(ref_val, list):
+                matched_ans = sorted(str(x) for x in stu_val) == sorted(str(x) for x in ref_val)
+            else:
+                matched_ans = stu_val == ref_val
+            iscore = q_max if matched_ans else 0.0
+
+        built_items.append(
+            MixedQuestionItem(
+                item_id=iid,
+                question_type=qtype,
+                prompt=str(q.get("prompt") or ""),
+                maximum_score=q_max,
+                concept_codes=tuple(c_codes),
+                concept_uuids=tuple(c_uuids),
+                difficulty=q_diff,
+                language=str(q.get("language")) if q.get("language") else None,
+                choices=choices_tuple,
+                student_answer=stu_val,
+                reference_answer=ref_val,
+                reference_rationale=str(ref_info.get("rationale") or ""),
+                rubric_description=criteria_map.get(iid, ""),
+                item_score=iscore,
+                teacher_feedback=ifb,
+            )
+        )
+
+    if not built_items:
+        return None
+
+    observed_at = grade_revision_row.get("effective_at") or grade_revision_row.get("created_at")
+    if isinstance(observed_at, datetime):
+        ts = observed_at.astimezone(timezone.utc).isoformat()
+    else:
+        ts = str(observed_at or datetime.now(timezone.utc).isoformat())
+
+    title = problem_title or str(content.get("title") or "混合题型作业")
+    attempt_no = int((attempt_row or {}).get("attempt_no") or submission_row.get("attempt_no") or 1)
+    draft_rev = int((attempt_row or {}).get("draft_revision") or submission_row.get("draft_revision") or 0)
+
+    return MixedSubmissionEvidence(
+        default_evidence_id=str(default_evidence_id),
+        evidence_ids_by_concept=dict(evidence_ids_by_concept),
+        submission_id=str(submission_row["id"]),
+        grade_revision_id=str(grade_revision_row["id"]),
+        binding_id=str(binding_id) if binding_id else None,
+        problem_title=title,
+        resource_purpose=purpose,
+        total_score=float(evaluation_row["score"]),
+        maximum_score=float(evaluation_row["maximum_score"]),
+        overall_feedback=overall_fb,
+        grade_reason=str(grade_revision_row.get("reason") or ""),
+        judgment_source=str(evaluation_row.get("source") or "teacher"),
+        observed_at=ts,
+        provenance=str(submission_row.get("provenance") or "demo"),
+        grade_revision=int(grade_revision_row.get("revision") or 1),
+        attempt_no=attempt_no,
+        draft_saves=draft_rev,
+        items=tuple(built_items),
+    )
+
+
+def _compose_mixed_research_fields(
+    *,
+    aggregated: Mapping[str, Any],
+    round_cache: Mapping[str, list[dict[str, Any]]],
+    model_source: str,
+    prompt_version: str,
+) -> dict[str, dict[str, Any]]:
+    """包装符合 PostgreSQL `ea.validate_profile()`（status/source/method_version 必填）的 research_fields。"""
+    summaries_out = aggregated["concept_summaries"]
+    exposed_issues = aggregated["exposed_issues"]
+    observations_out = aggregated["observations"]
+    dims = aggregated["profile_dimensions"]
+    aff_status = (dims.get("affect_and_motivation") or {}).get("status", "unknown")
+
+    return {
+        "concept_summaries": {
+            "status": "observed" if summaries_out else "unknown",
+            "source": model_source,
+            "method_version": prompt_version,
+            "summary": "按知识点归纳混合题型表现、掌握分层与观察计数（非概率）",
+            "items": summaries_out,
+        },
+        "exposed_issues": {
+            "status": "observed" if exposed_issues else "unknown",
+            "source": model_source,
+            "method_version": prompt_version,
+            "summary": f"按小题定位到 {len(exposed_issues)} 条具体错误，区分知识理解、粗心失误与格式错误",
+            "items": exposed_issues,
+        },
+        "observations": {
+            "status": "observed" if observations_out else "unknown",
+            "source": model_source,
+            "method_version": prompt_version,
+            "summary": f"累计 {len(observations_out)} 条分题多源观察记录",
+            "items": observations_out,
+        },
+        "profile_dimensions": {
+            "status": "observed" if summaries_out else "unknown",
+            "source": model_source,
+            "method_version": prompt_version,
+            "summary": f"五维动态学生画像（情绪与动机状态：{aff_status}）",
+            "items": dims,
+        },
+        "mixed_round_cache": {
+            "status": "observed",
+            "source": model_source,
+            "method_version": prompt_version,
+            "summary": "按生效评分版本缓存分题诊断结果，用于增量轮次复用与改分精准重算",
+            "items": dict(round_cache),
+        },
+    }
+
+
+def run_mixed_online_profiling(
+    storage: Path,
+    *,
+    student_id: str,
+    course_id: str,
+    submissions: list[Any],
+    code_to_uuid: Mapping[str, str],
+    concept_labels: Mapping[str, str],
+    behavior: Optional[Any] = None,
+    self_reports: Optional[list[Any]] = None,
+    env_file: Optional[Path] = None,
+    previous_research_fields: Optional[Mapping[str, Any]] = None,
+    force_rebuild: bool = False,
+    provenance: str = "demo",
+    transport: Optional[Any] = None,
+) -> OnlineProfilingProjection:
+    """运行混合题型五维动态画像构建（支持真实 DeepSeek API 与离线 Fixture 两种模式）。"""
+    if not submissions:
+        raise ProfilingRunnerError("NO_MIXED_SUBMISSION_EVIDENCE")
+    (
+        CachedChatClient,
+        read_env,
+        send_chat,
+        MIXED_PROMPT_VERSION,
+        _,
+        BehaviorStats,
+        FixtureMixedProfilingClient,
+        _,
+        MixedSubmissionAnalyzer,
+        _,
+        _,
+        aggregate_five_dimensions,
+        build_handoff_compatible_profile,
+        _,
+        _,
+    ) = _mixed_core()
+
+    storage.mkdir(mode=0o700, parents=True, exist_ok=True)
+    base_cat = _load_java_catalog()
+    concepts_dict = {
+        code: base_cat["concepts"].get(code) or concept_labels.get(code, code)
+        for code in code_to_uuid
+    }
+    if not concepts_dict:
+        raise ProfilingRunnerError("UNKNOWN_RESEARCH_CONCEPT")
+
+    if env_file is not None:
+        try:
+            settings = read_env(env_file)
+            base_url = settings.get("ZZZ_BASE_URL") or settings.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
+            api_key = settings.get("ZZZ_API_KEY") or settings.get("DEEPSEEK_API_KEY") or ""
+            model_name = settings.get("ZZZ_STRONG_MODEL") or settings.get("ZZZ_MODEL") or settings.get("DEEPSEEK_MODEL") or "deepseek-chat"
+            max_calls = int(settings.get("ZZZ_MAX_CALLS", "12"))
+            max_tokens = int(settings.get("ZZZ_MAX_TOKENS", "2000"))
+            timeout = int(settings.get("ZZZ_TIMEOUT", "60"))
+            client = CachedChatClient(
+                base_url=base_url,
+                api_key=api_key,
+                model=model_name,
+                cache_dir=storage / "deepseek-cache",
+                max_calls=max_calls,
+                max_tokens=max_tokens,
+                timeout=timeout,
+                transport=transport or send_chat,
+            )
+        except (OSError, ValueError) as exc:
+            raise ProfilingRunnerError("MODEL_CONFIGURATION_INVALID") from exc
+        model_id = client.model
+        complete_fn = client.complete
+        model_conn = "response_received"
+    else:
+        fixture_cli = FixtureMixedProfilingClient()
+        model_id = fixture_cli.model
+        complete_fn = fixture_cli.complete
+        model_conn = "not_verified_fixture"
+
+    analyzer = MixedSubmissionAnalyzer(concepts_dict, complete_fn, model_id=model_id)
+
+    prev_cache: dict[str, list[dict[str, Any]]] = {}
+    prev_dims: Optional[Mapping[str, Any]] = None
+    if isinstance(previous_research_fields, Mapping):
+        cache_node = previous_research_fields.get("mixed_round_cache")
+        if isinstance(cache_node, Mapping) and isinstance(cache_node.get("items"), Mapping):
+            prev_cache = dict(cache_node["items"])
+        dims_node = previous_research_fields.get("profile_dimensions")
+        if isinstance(dims_node, Mapping) and isinstance(dims_node.get("items"), Mapping):
+            prev_dims = dims_node["items"]
+
+    rounds: list[tuple[Any, list[dict[str, Any]]]] = []
+    new_cache: dict[str, list[dict[str, Any]]] = {}
+
+    try:
+        for sub_ev in submissions:
+            g_key = str(sub_ev.grade_revision_id)
+            if not force_rebuild and g_key in prev_cache and isinstance(prev_cache[g_key], list) and prev_cache[g_key]:
+                diag_items = deepcopy(prev_cache[g_key])
+            elif force_rebuild and g_key in prev_cache and sub_ev.grade_revision == 1 and len(submissions) > 1:
+                diag_items = deepcopy(prev_cache[g_key])
+            else:
+                diag_items = analyzer.analyze_submission(sub_ev)
+            new_cache[g_key] = diag_items
+            rounds.append((sub_ev, diag_items))
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise ProfilingRunnerError("MIXED_PROFILING_FAILED") from exc
+
+    beh = behavior if behavior is not None else BehaviorStats(
+        submission_count=len(submissions),
+        resubmission_or_correction_count=max(0, len(submissions) - 1),
+        total_draft_saves=sum(s.draft_saves for s in submissions),
+        recent_draft_saves=submissions[-1].draft_saves,
+        last_submitted_at=submissions[-1].observed_at,
+    )
+    aggregated = aggregate_five_dimensions(
+        rounds=rounds,
+        code_to_uuid=code_to_uuid,
+        concept_labels=concepts_dict,
+        behavior=beh,
+        self_reports=list(self_reports or []),
+        previous_dimensions=prev_dims,
+    )
+    handoff_profile = build_handoff_compatible_profile(
+        student_id=str(student_id),
+        course_id=str(course_id),
+        model_id=model_id,
+        concepts=concepts_dict,
+        rounds=rounds,
+        aggregated=aggregated,
+    )
+    research_fields = _compose_mixed_research_fields(
+        aggregated=aggregated,
+        round_cache=new_cache,
+        model_source=model_id,
+        prompt_version=MIXED_PROMPT_VERSION,
+    )
+
+    return OnlineProfilingProjection(
+        profile=handoff_profile,
+        states=aggregated["states"],
+        research_fields=research_fields,
+        exposed_issues=tuple(aggregated["exposed_issues"]),
+        observations=tuple(aggregated["observations"]),
+        summaries=aggregated["concept_summaries"],
+        method_kind="research_prototype",
+        capability_status="connected" if model_conn == "response_received" else "unvalidated",
+        method_version=MIXED_PROMPT_VERSION,
+        provenance=provenance,
+        model_connection=model_conn,
+        profile_dimensions=aggregated["profile_dimensions"],
+    )
+
+
+def refresh_self_report_in_research_fields(
+    previous_research_fields: Mapping[str, Any],
+    self_reports: list[Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """当学生主动提交情绪与学习动机反馈时，零模型消耗刷新当前研究画像的情绪动机槽位。"""
+    from profiling.mixed_analyzer import EMOTION_LABELS, LEARNING_GOAL_LABELS
+
+    updated = deepcopy(dict(previous_research_fields or {}))
+    dims_wrapper = updated.get("profile_dimensions")
+    if not isinstance(dims_wrapper, dict) or not isinstance(dims_wrapper.get("items"), dict):
+        dims = {}
+    else:
+        dims = dims_wrapper["items"]
+
+    if not self_reports:
+        aff = {
+            "status": "unknown",
+            "summary_text": "暂无学生主动情绪与学习动机反馈；缺乏可靠自报证据时保持未知，系统绝不根据成绩高低推断情绪。",
+            "latest_self_report": None,
+            "history_count": 0,
+            "evidence_ids": [],
+        }
+    else:
+        latest_sr = self_reports[-1]
+        emo_cn = EMOTION_LABELS.get(latest_sr.emotion_state, latest_sr.emotion_state)
+        goal_cn = LEARNING_GOAL_LABELS.get(latest_sr.learning_goal, latest_sr.learning_goal)
+        note_suffix = f"，自述：“{latest_sr.note_text}”" if latest_sr.note_text else ""
+        aff = {
+            "status": "observed",
+            "summary_text": f"学生主动反馈当前状态为「{emo_cn}」，学习动机目标为「{goal_cn}」{note_suffix}。",
+            "latest_self_report": {
+                "evidence_id": latest_sr.evidence_id,
+                "emotion_state": latest_sr.emotion_state,
+                "emotion_label": emo_cn,
+                "learning_goal": latest_sr.learning_goal,
+                "learning_goal_label": goal_cn,
+                "self_perceived_difficulty": latest_sr.self_perceived_difficulty,
+                "knowledge_point_id": latest_sr.knowledge_point_id,
+                "submission_id": latest_sr.submission_id,
+                "note_text": latest_sr.note_text,
+                "observed_at": latest_sr.observed_at,
+            },
+            "history_count": len(self_reports),
+            "evidence_ids": [r.evidence_id for r in self_reports],
+        }
+
+    dims["affect_and_motivation"] = aff
+    source_name = str((dims_wrapper or {}).get("source") or "self_report_overlay")
+    method_ver = str((dims_wrapper or {}).get("method_version") or "mixed-deepseek-v1")
+    updated["profile_dimensions"] = {
+        "status": "observed",
+        "source": source_name,
+        "method_version": method_ver,
+        "summary": f"五维动态学生画像（情绪与动机状态：{aff['status']}）",
+        "items": dims,
+    }
+    return updated, dims

@@ -65,3 +65,8 @@
 4. **课堂编程反馈实证研究（运行证据边界对照）**
    - **论文全称**：*A Classroom Study of LLM-generated Feedback Intervention in Introductory Programming*（Hasnain Heickal, Andrew Lan，**PMLR Vol. 339**, IRAISE 2026, pp. 12–21，[PMLR 链接](https://proceedings.mlr.press/v339/heickal26a.html)）
    - **作用与优劣**：该研究通过 `PROGFEED` 数据集实证对比了自然语言提示与失败测试用例反馈对编程学习的影响，提示本项目不能仅凭“传入运行日志”就宣称效果创新，从而推动研究二明确区分执行观测与掌握推断。
+
+## V2.2 动态学生画像升级（工程设计登记，2026-12-17）
+
+- **实现位置**：`profiling/mixed_analyzer.py`、`demos/learnhouse-v2/integration/profiling_runner.py`、`demos/learnhouse-v2/upstream/learnhouse/apps/api/src/education/business.py`、`business_routes.py`、`EducationApp.tsx`。
+- **方法性质声明（无新增伪造论文引用）**：本轮新增的**混合题型逐题分析（`single_choice` / `boolean` / `short_answer` / `code_text`）**、**两层错误分类（`error_category` 三大类 + `error_subtype` 具体子类）**、**五维动态画像聚合（`knowledge_mastery` / `error_patterns` / `learning_behavior` / `short_term_state` / `long_term_performance`）**以及**基于既有 `ea.evidence_event(source_type='observation', judgment_source='self_report')` 的情绪与学习动机主动自报采集入口**，均是在 *Embracing Imperfection*（ACL 2025）既有“证据锚定 + 可解释定性观察”思路基础上，结合本项目 LearnHouse V2 数据库约束（不改 `schema.sql`）、非唯分数论教学原则与三方交接协议进行的**工程架构升级**，不宣称复现额外论文，也未引入任何未经核实的外部文献。
