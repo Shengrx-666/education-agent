@@ -57,7 +57,7 @@ async def register(db, actor, course, student, expected, request):
         await require_course(db, actor, course, student_id=student)
         fail('RECOMMENDATION_EXECUTION_UNAVAILABLE', 503)
     profile = await current_profile(db, actor, course, student)
-    if not profile or str(profile['id']) != str(expected):
+    if not profile or profile_blocked(profile) or str(profile['id']) != str(expected):
         fail('STALE_PROFILE', 409)
     if profile['method_kind'] != 'research_prototype' or profile['capability_status'] not in {'connected', 'unvalidated'}:
         fail('RESEARCH_PROFILE_REQUIRED', 409)
@@ -134,7 +134,7 @@ async def import_result(db, actor, course, student, task_id, *, worker=False, st
         fail('FROZEN_INPUT_MISMATCH', 409)
     if refs.get('student_id') != student:
         fail('SCOPE_DENIED', 403)
-    if not profile or str(profile['id']) != refs['profile_version_id']:
+    if not profile or profile_blocked(profile) or str(profile['id']) != refs['profile_version_id']:
         fail('STALE_PROFILE', 409)
     if task['status'] == 'cancelled' or task['execution_epoch'] != 0:
         fail('TASK_CANCELLED', 409)
@@ -166,39 +166,9 @@ async def import_result(db, actor, course, student, task_id, *, worker=False, st
         if rid not in records:
             fail('UNMAPPED_EVIDENCE', 409)
         citations[rid] = sorted(records[rid])
-    matches = await live_matches(db, actor, course, decision['concept_ids'], refs['profile_version_id'], lock=True)
-    pins = [{k: item[k] for k in ('binding_id','binding_version','recipient_id',
-            'resource_version_id','publication_event_id','knowledge_point_ids')} for item in matches]
-    version = str(uuid4())
-    receipt = {'recommendation_version_id': version, 'task_id': str(task_id)}
-    snapshot = {**refs, **decision, **receipt, 'org_id': actor.org_id, 'course_id': course,
-                'strategy': 'research_B', 'evidence_refs': citations, 'resources': pins}
-    await b.execute(db, """INSERT INTO ea.recommendation_version
-        (id,org_id,course_id,student_id,profile_version_id,method_version,task_id,provenance,state,reason)
-        VALUES(:id,:org,:course,:student,:profile,:method,:task,:source,:state,:reason)""",
-        id=version, org=actor.org_id, course=course, student=student, profile=profile['id'],
-        method='research-B-v1:'+str(task_id), task=task_id, source=decision['provenance'],
-        state='ready' if pins else 'no_content', reason=decision['reason'])
-    # The existing item table requires one actual knowledge/evidence pair. Keep all pairs
-    # and even evidence-free decisions in the immutable handoff without inventing UUIDs.
-    rank = 0
-    cited = sorted({eid for values in citations.values() for eid in values})
-    for pin in pins:
-        targets = set(pin['knowledge_point_ids'].values())
-        for eid in cited:
-            if live[eid] in targets:
-                rank += 1
-                await b.execute(db, """INSERT INTO ea.recommendation_item
-                    (org_id,course_id,student_id,recommendation_version_id,rank,knowledge_point_id,
-                     evidence_id,binding_id,recipient_id,reason)
-                    VALUES(:org,:course,:student,:version,:rank,:kp,:evidence,:binding,:recipient,:reason)""",
-                    org=actor.org_id, course=course, student=student, version=version, rank=rank,
-                    kp=live[eid], evidence=eid, binding=pin['binding_id'], recipient=pin['recipient_id'],
-                    reason=decision['reason'])
-    await b.execute(db, """INSERT INTO ea.outbox_event(org_id,course_id,event_type,aggregate_type,
-        aggregate_id,deduplication_key,payload) VALUES(:org,:course,:event,'recommendation_version',
-        :version,:key,CAST(:snapshot AS jsonb))""", org=actor.org_id, course=course, event=EVENT,
-        version=version, key=str(task_id), snapshot=b.canonical(snapshot))
+    # 保存原始需求与选题结果，作答资格仍在访问时复核。
+    receipt = await _save_selection(db, actor, course, student, profile, task_id, refs,
+                                    decision, citations, live)
     await b.execute(db, """UPDATE ea.task_run SET status='succeeded',error_code=NULL,completed_at=now(),updated_at=now(),
         lease_until=NULL,result_refs=CAST(:receipt AS jsonb) WHERE id=:id""",
         receipt=b.canonical(receipt), id=task_id)
@@ -215,14 +185,14 @@ async def _decision_row(db, actor, course, student, version):
         JOIN ea.outbox_event e ON e.aggregate_id=r.id AND e.org_id=r.org_id AND e.event_type=:event
         WHERE r.org_id=:org AND r.course_id=:course AND r.student_id=:student"""
     if version is not None:
-        return await b.one(db, base + " AND r.id=:version ORDER BY t.created_at DESC,t.id DESC LIMIT 1",
+        return await b.one(db, base + " AND r.id=:version ORDER BY t.created_at DESC,t.id DESC,r.created_at DESC LIMIT 1",
                            event=EVENT, org=actor.org_id, course=course, student=student, version=version)
-    return await b.one(db, base + " ORDER BY t.created_at DESC,t.id DESC LIMIT 1",
+    return await b.one(db, base + " ORDER BY t.created_at DESC,t.id DESC,r.created_at DESC LIMIT 1",
                        event=EVENT, org=actor.org_id, course=course, student=student)
 
 
 async def teacher_bank_gap(db, actor, course, student, profile_id):
-    """Return only the knowledge targets that had no matching exercise at selection time."""
+    """仅向教师返回缺题目标，不传递学生原始证据。"""
     if actor.role != 'teacher' or not profile_id:
         return None
     await require_course(db, actor, course, action='profile.read', student_id=student)
@@ -230,17 +200,28 @@ async def teacher_bank_gap(db, actor, course, student, profile_id):
     if not decision or str(decision['profile_version_id']) != str(profile_id):
         return None
     selection = decision['payload']
-    if selection['decision'] == 'insufficient_evidence' or selection['resources'] or not selection['concept_ids']:
+    if 'practice_sequence' in selection:
+        missing = [o['concept_id'] for o in selection['practice_sequence']['outcomes']
+                   if o['state'] == 'no_content']
+    else:
+        missing = [] if selection['resources'] else selection['concept_ids']
+    if selection['decision'] == 'insufficient_evidence' or not missing:
         return None
     profile = await b.one(db, """SELECT * FROM ea.profile_version
         WHERE org_id=:org AND course_id=:course AND student_id=:student
         ORDER BY version DESC LIMIT 1""", org=actor.org_id, course=course, student=student)
-    if not profile or str(profile['id']) != str(profile_id):
+    if not profile or profile_blocked(profile) or str(profile['id']) != str(profile_id):
         return None
     _, live = await evidence_scope(db, profile)
     if set(live) != {str(entry['evidence_id']) for entry in profile['evidence_manifest']}:
         return None
-    return {'concept_ids': selection['concept_ids']}
+    gap = {'concept_ids': missing}
+    if 'practice_sequence' in selection:
+        gap['details'] = [_gap_detail(o) for o in selection['practice_sequence']['outcomes']
+                          if o['state'] == 'no_content']
+        if selection.get('practice_plan'):
+            gap['recommendation_id'] = str(decision['id'])
+    return gap
 
 
 # 将不可变交接中的证据映射转换为稳定、可排序且不包含正文的响应结构。
@@ -300,9 +281,12 @@ def student_recommendation(view):
     """Keep the navigation and learning guidance; citations remain in the audit record."""
     keys = ('id','recommendation_version_id','profile_version','profile_version_id','course_id','student_id',
             'strategy','state','provenance','method_version','reason','items','etag','concept_ids',
-            'task_id','created_at','invalidation','availability','validated_profile_version_id')
+            'task_id','created_at','invalidation','availability')
     result = {key: view[key] for key in keys if key in view}
-    if view['state'] == 'insufficient_evidence':
+    if view['state'] == 'deferred':
+        result['reason'] = ('基础已稳定掌握，暂不需补救推荐。当前暂无合适的进阶综合练习。'
+                            if view.get('stable_basic') else '已有多次正向表现，暂时没有适合的进阶综合练习。')
+    elif view['state'] == 'insufficient_evidence':
         result['reason'] = '当前学习记录还不足以选择针对性练习。'
     elif view['state'] != 'stale' and view.get('research_reason') == view['reason']:
         # Older imports may store the raw model response as their only reason.
@@ -320,39 +304,24 @@ def _stale_view(view, code, reason, **details):
     return stale
 
 
-async def same_grade_inputs(db, profile, original_id):
-    """Only grade-only projections can reuse a decision after a score-neutral correction."""
-    if profile.get('trigger_type') != 'grade_corrected' or profile.get('method_version') != 'effective-grade-statistics-v1':
-        return False
-    original = await b.one(db, """SELECT evidence_manifest FROM ea.profile_version
-        WHERE id=:id AND org_id=:org AND course_id=:course AND student_id=:student
-          AND method_kind='rule_statistics' AND method_version=:method AND provenance=:source""",
-        id=original_id, org=profile['org_id'], course=profile['course_id'], student=profile['student_id'],
-        method=profile['method_version'], source=profile['provenance'])
-    if not original:
-        return False
-    before, after = ({str(e['evidence_id']) for e in p['evidence_manifest']} for p in (original, profile))
-    if not before or len(before) != len(after):
-        return False
-    rows = await b.rows(db, """SELECT e.id,g.submission_id,e.knowledge_point_id,e.provenance,e.judgment_source,e.summary
-        FROM ea.evidence_event e JOIN ea.grade_revision g ON g.id=e.grade_revision_id
-        WHERE e.org_id=:org AND e.course_id=:course AND e.student_id=:student
-          AND e.source_type='effective_grade' AND e.note_permission_id IS NULL AND e.id=ANY(CAST(:ids AS uuid[]))""",
-        org=profile['org_id'], course=profile['course_id'], student=profile['student_id'], ids=sorted(before | after))
-    if len(rows) != len(before | after):
-        return False
-    def grade_inputs(ids):
-        return {(r['submission_id'], r['knowledge_point_id']): (r['provenance'], r['judgment_source'], r['summary'])
-                for r in rows if str(r['id']) in ids}
-
-    old_inputs, new_inputs = grade_inputs(before), grade_inputs(after)
-    return len(old_inputs) == len(before) and old_inputs == new_inputs
+def profile_blocked(profile):
+    fields = profile.get('research_fields') or {}
+    nodes = (profile, fields, fields.get('profile_dimensions'), fields.get('profile_snapshot_meta'))
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        if node.get('update_status') in ('stale', 'invalidated', 'running'):
+            return True
+        if node.get('is_eligible_for_recommendation') is False:
+            return True
+    return False
 
 
 async def observed_practice_points(db, profile):
     """Only the last submitted answer per point can trigger a new practice suggestion."""
     fields = profile.get('research_fields') or {}
-    issues = {item['evidence_id']: item for item in fields.get('exposed_issues', {}).get('items', [])
+    rows = fields.get('exposed_issues') or []
+    issues = {item['evidence_id']: item for item in (rows if isinstance(rows,list) else rows.get('items', []))
               if item.get('status') == 'Bad'}
     if not issues:
         return []
@@ -401,6 +370,8 @@ async def teacher_trace(db, actor, profile, visible_ids):
 
 async def graded_item_practice(db, actor, profile, version=None):
     """Select available course exercises from the latest effective per-question marks."""
+    if profile and (profile_blocked(profile) or (profile.get('research_fields') or {}).get('profile_dimensions')):
+        return None
     if not profile or profile.get('method_kind') not in ('rule_statistics', 'research_prototype') or profile.get('trigger_type') not in {'grade_corrected', 'grade_effective'}:
         return None
     course, student = profile['course_id'], profile['student_id']
@@ -444,6 +415,8 @@ async def graded_item_practice(db, actor, profile, version=None):
 async def read_decision(db, actor, course, student, version=None):
     profile = await current_profile(db, actor, course, student)
     decision = await _decision_row(db, actor, course, student, version)
+    if profile and profile_blocked(profile) and not decision:
+        fail('STALE_PROFILE', 409)
     if not decision:
         practice = await graded_item_practice(db, actor, profile, version)
         if practice is not None:
@@ -453,18 +426,19 @@ async def read_decision(db, actor, course, student, version=None):
         return None
     snap = decision['payload']
     view = _decision_view(decision, snap)
-    if not profile:
+    if not profile or profile_blocked(profile):
         return _stale_view(
             view,
             'profile_unavailable',
             '生成本推荐的画像当前不可用，请等待画像和推荐更新。',
         )
     changed = str(decision['profile_version_id']) != str(profile['id'])
-    if changed and await same_grade_inputs(db, profile, decision['profile_version_id']):
-        view['validated_profile_version_id'] = str(profile['id'])
-    elif changed:
-        if version is None and profile.get('method_kind') in ('rule_statistics', 'research_prototype') and profile.get('trigger_type') in {'grade_corrected', 'grade_effective'}:
-            return await graded_item_practice(db, actor, profile)
+    if changed:
+        # 同分改批也会改变证据版本，不可将旧决定迁移到新画像。
+        if version is None and profile.get('method_kind') == 'rule_statistics':
+            fallback = await graded_item_practice(db, actor, profile)
+            if fallback:
+                return fallback
         return _stale_view(
             view,
             'profile_superseded',
@@ -481,6 +455,13 @@ async def read_decision(db, actor, course, student, version=None):
         )
     if snap['decision'] == 'insufficient_evidence':
         return {**view, 'state': 'insufficient_evidence'}
+    # 同一画像重新推荐后，旧链接不能继续打开上一轮题目。
+    if version is not None:
+        latest = await _decision_row(db, actor, course, student, None)
+        if not latest or latest['id'] != decision['id']:
+            fail('STALE_RECOMMENDATION', 409)
+    if 'practice_sequence' in snap:
+        return await _read_sequence(db, actor, profile, snap, view, lock=version is not None)
     resources = snap['resources']
     if resources:
         visible = await live_matches(db, actor, course, snap['concept_ids'], str(profile['id']),
@@ -507,3 +488,193 @@ async def read_decision(db, actor, course, student, version=None):
             'total_count': len(pins),
         }
     return {**view, 'state': 'ready' if view['items'] else 'no_content'}
+
+
+def _practice_reason(pin):
+    if pin['strategy'] == 'targeted':
+        if {'boundary_condition','boundary_omission'}.intersection(pin['matched_errors']):
+            return '作答记录提示临界值判断需要复查，练习时请单独检查恰好相等的情况。'
+        return '先梳理不同条件分别进入哪个分支，再完成专项编程题。'
+    if {'syntax_error','output_format_error'}.intersection(pin['matched_errors']):
+        return '请核对语法和输出格式，这类问题不代表概念未掌握。'
+    if pin['strategy'] == 'foundation':
+        return '相关作答中有需要复查的地方，建议先用基础题检查概念理解。'
+    if pin['strategy'] == 'extension':
+        return '多次作答观察呈正向表现，建议尝试同时运用多个知识点。'
+    return '现有记录还不足以判断掌握程度，可通过这道题进一步确认。'
+
+
+async def _read_sequence(db, actor, profile, snap, view, *, lock):
+    """只重验已选题，不用其他题替换旧推荐。"""
+    from src.education.recommendation_candidates import _approved, _completed, question_key
+    pins = snap['resources']
+    if not pins:
+        state = snap['practice_sequence']['state']
+        if state == 'deferred':
+            view['stable_basic'] = any(n.get('mastery_tier') == 'stable_basic'
+                                       for n in snap.get('practice_plan', {}).get('needs', []))
+        return {**view, 'state': state if state in ('deferred','insufficient_evidence') else 'no_content'}
+    course, student = snap['course_id'], snap['student_id']
+    visible = {}
+    for code in dict.fromkeys(pin['concept_id'] for pin in pins):
+        for item in await live_matches(db, actor, course, [code], str(profile['id']), lock=lock):
+            visible[code, item['binding_id']] = item
+    bindings = {p['binding_id'] for p in pins if (p['concept_id'], p['binding_id']) in visible}
+    approved = await _approved(db, actor, course, bindings) if bindings else {}
+    completed = await _completed(db, actor, course) if approved else set()
+    for pin in pins:
+        code, binding = pin['concept_id'], pin['binding_id']
+        item = visible.get((code, binding))
+        row = approved.get(binding)
+        if not item or not row or any(item.get(k) != pin[k] for k in (
+                'binding_version','recipient_id','resource_version_id','publication_event_id','knowledge_point_ids')):
+            continue
+        questions = row['questions'] or []
+        matches = [(pos, q) for pos, q in enumerate(questions, 1) if q.get('item_id') == pin['item_id']]
+        if len(matches) != 1:
+            continue
+        pos, question = matches[0]
+        if question_key(question) in completed or pin['knowledge_point_id'] not in question['knowledge_point_ids']:
+            continue
+        # 只向学生传递可读摘要，原始引用和模型文本保留在审计快照。
+        detail = {k: pin[k] for k in ('item_id','rank','primary','type','difficulty','concept_id',
+                                      'learning_goal','match_relations','reason','strategy')}
+        if pin.get('event_ids'):
+            detail['sources'] = pin.get('source_items') or [
+                {'evidence_id': eid} for eid in pin.get('grade_event_ids', [])]
+        detail.update(position=pos, evidence_count=len(pin.get('event_ids', pin['evidence_ids'])),
+                      observed_at=pin.get('observed_at', []))
+        path = f"/courses/{course}/students/{student}/recommendations/{view['id']}/exercises/{binding}"
+        view['items'].append({**item, 'practice': detail, 'open_api_path': f"{path}?rank={pin['rank']}"})
+
+    # 专项主练习全部失效时，不单独留下前置题。
+    targets = {i['practice']['concept_id'] for i in view['items'] if i['practice']['type'] == 'code_text'}
+    view['items'] = [i for i in view['items'] if i['practice']['strategy'] != 'targeted'
+                     or i['practice']['concept_id'] in targets]
+    missing = len(pins) - len(view['items'])
+    if not view['items']:
+        return _stale_view(view, 'resources_unavailable', '原有推荐题已完成或不可用，请刷新建议。',
+                           unavailable_count=missing, total_count=len(pins))
+    view['availability'] = dict(status='partial' if missing else 'current',
+                                unavailable_count=missing, total_count=len(pins))
+    return {**view, 'state': 'ready'}
+
+
+async def _save_selection(db, actor, course, student, profile, task_id, refs, decision,
+                          citations, live, previous=None):
+    from src.education.recommendation_candidates import resolve_practice_sequence
+    plan = decision['practice_plan']
+    sequence = await resolve_practice_sequence(db, actor, course, plan)
+    pins = sequence.pop('items')
+    if previous:
+        # 只在缺口减少且未丢失原目标时生成新版本。
+        remaining = {o['concept_id'] for o in sequence['outcomes'] if o['state'] == 'no_content'}
+        covered = {o['concept_id'] for o in decision['practice_sequence']['outcomes']
+                   if o['state'] in ('ready', 'covered')}
+        current = {o['concept_id'] for o in sequence['outcomes'] if o['state'] in ('ready', 'covered')}
+        if not remaining < previous or not covered <= current:
+            return {'updated': False}
+    dates = await b.rows(db, '''SELECT id,observed_at FROM ea.evidence_event
+        WHERE org_id=:org AND course_id=:course AND student_id=:student
+          AND id=ANY(CAST(:ids AS uuid[])) AND source_type='effective_grade' ''',
+        org=actor.org_id, course=course, student=student, ids=list(live)) if pins else []
+    observed = {str(row['id']): row['observed_at'] for row in dates}
+    for pin in pins:
+        refs_for_item = {eid for rid in pin['evidence_ids'] for eid in citations[rid]
+                         if live[eid] == pin['knowledge_point_id']}
+        if 'event_ids' in pin:
+            refs_for_item &= set(pin['event_ids'])
+        pin['event_ids'] = sorted(refs_for_item)
+        if not refs_for_item:
+            fail('UNMAPPED_EVIDENCE', 409)
+        pin['grade_event_ids'] = sorted(refs_for_item.intersection(observed))
+        pin['observed_at'] = sorted({observed[eid] for eid in pin['grade_event_ids']})
+        pin['knowledge_point_ids'] = {pin['concept_id']: pin['knowledge_point_id']}
+        pin['reason'] = _practice_reason(pin)
+    decision['practice_sequence'] = sequence
+    version = str(uuid4())
+    receipt = {'recommendation_version_id': version, 'task_id': str(task_id)}
+    snapshot = {**refs, **decision, **receipt, 'org_id': actor.org_id, 'course_id': course,
+                'strategy': 'research_B', 'evidence_refs': citations, 'resources': pins}
+    await b.execute(db, """INSERT INTO ea.recommendation_version
+        (id,org_id,course_id,student_id,profile_version_id,method_version,task_id,provenance,state,reason)
+        VALUES(:id,:org,:course,:student,:profile,:method,:task,:source,:state,:reason)""",
+        id=version, org=actor.org_id, course=course, student=student, profile=profile['id'],
+        method=('research-B-rematch:'+version if previous else 'research-B-v1:'+str(task_id)), task=task_id, source=profile['provenance'],
+        state='ready' if pins else 'no_content', reason=decision['reason'])
+    # event_ids 已按当前知识点过滤，每条依据独立落库。
+    rank = 0
+    for pin in pins:
+        for eid in pin['event_ids']:
+            rank += 1
+            await b.execute(db, """INSERT INTO ea.recommendation_item
+                (org_id,course_id,student_id,recommendation_version_id,rank,knowledge_point_id,
+                 evidence_id,binding_id,recipient_id,reason)
+                VALUES(:org,:course,:student,:version,:rank,:kp,:evidence,:binding,:recipient,:reason)""",
+                org=actor.org_id, course=course, student=student, version=version, rank=rank,
+                kp=live[eid], evidence=eid, binding=pin['binding_id'], recipient=pin['recipient_id'],
+                reason=pin['reason'])
+    await b.execute(db, """INSERT INTO ea.outbox_event(org_id,course_id,event_type,aggregate_type,
+        aggregate_id,deduplication_key,payload) VALUES(:org,:course,:event,'recommendation_version',
+        :version,:key,CAST(:snapshot AS jsonb))""", org=actor.org_id, course=course, event=EVENT,
+        version=version, key=version if previous else str(task_id), snapshot=b.canonical(snapshot))
+    return receipt
+
+
+def _gap_detail(outcome):
+    code, strategy = outcome['concept_id'], outcome['strategy']
+    if strategy == 'targeted':
+        types, level, focus = ['code_text'], 'standard', 'boundary_condition'
+        goal = '请设计新的 Java 编程练习，重点考查边界值、等号归属及相邻值，提供边界测试样例。'
+    elif strategy == 'foundation':
+        types, level, focus = ['boolean', 'single_choice'], 'foundation', None
+        goal = '请用基础判断题或单选题检查概念理解，避免重复原题。'
+    else:
+        types, level, focus = [], None, None
+        goal = '请设计一道诊断练习，检查概念理解，不预设错误原因。'
+    if outcome.get('v2'):
+        from recommendation.profile_handoff import LABELS, difficulty
+        level = difficulty(level or 'basic')
+        focus = outcome.get('error_type')
+        if strategy == 'diagnostic':
+            types = ['boolean','single_choice','short_answer']
+            if focus in ('output_format_error','syntax_error'):
+                types, level = ['code_text'], 'medium'
+                goal = '请设计一道轻量练习，提示学生核对语法和输出格式。'
+        if focus in LABELS:
+            goal = f"重点核对{LABELS[focus]}。{goal}"
+    return dict(concept_id=code, question_types=types, difficulty=level,
+                error_type=focus, requirement=goal, strategy=strategy)
+
+
+async def rematch_gap(db, teacher, course, student, version):
+    """按最新授权重新选题，保留原任务、原决策和旧快照。"""
+    from src.education.recommendation_grades import _student_actor
+    from research_adapter import AdapterError
+    if teacher.role != 'teacher':
+        fail('SCOPE_DENIED', 403)
+    for action in ('profile.read', 'intervention.write'):
+        await require_course(db, teacher, course, action=action, student_id=student)
+    try:
+        actor = await _student_actor(db, teacher.org_id, student)
+    except AdapterError:
+        fail('SCOPE_DENIED', 403)
+    profile = await current_profile(db, actor, course, student)
+    row = await _decision_row(db, actor, course, student, None)
+    if not row or str(row['id']) != str(version):
+        fail('STALE_RECOMMENDATION', 409)
+    if not profile or profile_blocked(profile) or str(row['profile_version_id']) != str(profile['id']):
+        fail('STALE_PROFILE', 409)
+    snap = dict(row['payload'])
+    missing = {o['concept_id'] for o in snap.get('practice_sequence', {}).get('outcomes', [])
+               if o['state'] == 'no_content'}
+    if not missing or not snap.get('practice_plan'):
+        fail('STALE_RECOMMENDATION', 409)
+    records, live = await evidence_scope(db, profile)
+    if any(set(ids) != records.get(rid) or not set(ids).issubset(live)
+           for rid, ids in snap['evidence_refs'].items()):
+        fail('STALE_EVIDENCE', 409)
+    snap['previous_recommendation_id'] = str(version)
+    result = await _save_selection(db, actor, course, student, profile, row['task_id'], {},
+                                   snap, snap['evidence_refs'], live, previous=missing)
+    return {'updated': 'recommendation_version_id' in result}

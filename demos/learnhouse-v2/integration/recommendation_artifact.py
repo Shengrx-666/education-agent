@@ -8,6 +8,8 @@ import stat
 from uuid import UUID
 
 from recommendation.comparison import relation_handoff
+from recommendation.profile_handoff import apply_profile
+from recommendation.practice_strategy import build_practice_needs
 from recommendation_input import demo_path, exercise_lookup_path, prepare_versioned_context
 from recommendation_presentation import build_student_recommendation_reason
 from research_adapter import AdapterError, _digest
@@ -115,7 +117,24 @@ def read_result(storage, task, profile, actor_id):
             )
         except ValueError as exc:
             raise AdapterError('INVALID_RESEARCH_PROFILE_CONTEXT') from exc
-    return {"research_decision_id": report["recommendation_id"], "run_id": report["run_id"],
+    # 仅使用已绑定的结构化错误，不从成绩或自由文本猜测原因。
+    recent = list(research_profile.get("recent_errors", []))
+    manifest = {str(e["evidence_id"]): e.get("record_id", str(e["evidence_id"]))
+                for e in profile["evidence_manifest"]}
+    issues = (profile.get("research_fields") or {}).get("exposed_issues") or {}
+    for issue in (issues if isinstance(issues, list) else issues.get("items", [])):
+        rid = manifest.get(str(issue.get("evidence_id")))
+        if (not issue.get("error_subtype") and issue.get("error_type") and issue.get("status") == "Bad"
+                and rid in decision["evidence_ids"] and issue.get("concept_code") in decision["concept_ids"]):
+            recent.append(dict(student_id=prepared["context"]["student_id"],
+                               profile_version_id=str(profile["id"]), evidence_id=rid,
+                               concept_id=issue["concept_code"], error_type=issue["error_type"]))
+    plan = build_practice_needs(prepared, decision, recent_errors=recent)
+    try:
+        apply_profile(plan, profile, decision["evidence_ids"])
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise AdapterError('INVALID_RESEARCH_PROFILE_CONTEXT') from exc
+    return {"practice_plan": plan, "research_decision_id": report["recommendation_id"], "run_id": report["run_id"],
             "decision": decision["decision"], **relation_handoff(prepared["context"], decision),
             "reason": display_reason, "research_reason": research_reason,
             "concept_ids": decision["concept_ids"],

@@ -136,10 +136,9 @@ class DemoTestBase(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(rt.b,'current_policy',AsyncMock(return_value={'maximum_task_budget':2})))
         for name in ('execute','one','rows'):
             self.enterContext(patch.object(rt.b,name,getattr(pg,name)))
-        pin = pg.query("""SELECT ab.id AS binding_id,ab.version AS binding_version,rec.id AS recipient_id,
-            ab.resource_version_id,ab.publication_event_id,json_build_object('java.condition',kp.id) AS knowledge_point_ids
-            FROM ea.assignment_binding ab JOIN ea.assignment_recipient rec ON rec.binding_id=ab.id CROSS JOIN ea.knowledge_point kp""")[0]
-        self.enterContext(patch.object(rt.ri,'live_matches',AsyncMock(side_effect=lambda *a,**kw:[pin.copy()] if a[3] else [])))
+        from src.education import recommendation_mapping as mapping
+        self.enterContext(patch.object(mapping, 'require_course', AsyncMock()))
+        self.enterContext(patch.object(mapping, 'allowed_class_ids', AsyncMock(return_value=[11])))
         self.enterContext(patch.dict(os.environ,EA_RECOMMENDATION_STORE=str(self.sample.store),
                                    EA_RECOMMENDATION_INPUT_STORE=str(self.root),EA_RECOMMENDATION_TASK_BUDGET='1'))
         app = FastAPI()

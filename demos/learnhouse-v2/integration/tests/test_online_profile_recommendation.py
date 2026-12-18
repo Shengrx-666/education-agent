@@ -44,6 +44,7 @@ BEGIN
             base.created_by,'{"difficulty":"standard"}',
             jsonb_build_object('title',q.title,'knowledge_point_ids',jsonb_build_array(kp),
             'questions',jsonb_build_array(jsonb_build_object('item_id','q1','type','code_text','maximum_score',100,
+            'error_tags',jsonb_build_array('boundary_condition'),
             'prompt',CASE q.id WHEN 21 THEN '判断分数是否至少为 60。' ELSE '判断年龄是否至少为 18。' END,
             'knowledge_point_ids',jsonb_build_array(kp))))) RETURNING id INTO v;
         INSERT INTO ea.content_check(org_id,course_id,resource_version_id,policy_version_id,check_kind,
@@ -75,8 +76,7 @@ class OnlineProfileRecommendationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         import httpx
         from fastapi import FastAPI
-        from sqlalchemy.engine import URL
-        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+        from test_recommendation_grade_flow import start_database
 
         root = self.root = Path(self.enterContext(TemporaryDirectory(prefix='profile-recommend-')))
         self.inputs = root/'inputs'
@@ -89,13 +89,7 @@ class OnlineProfileRecommendationTests(unittest.IsolatedAsyncioTestCase):
         os.environ.pop('EA_PROFILING_ENV_FILE', None)
         pg = qa.SingleUserDatabase(root)
         pg.run(JAVA_COURSE)
-        ctl = [str(pg.bins/'pg_ctl'), '-D', str(pg.cluster)]
-        subprocess.run([*ctl,'-o',f"-k {root} -c listen_addresses=''",'-l',str(root/'pg.log'),'-w','start'],
-                       check=True, capture_output=True, timeout=30)
-        self.addCleanup(subprocess.run,[*ctl,'-m','fast','-w','stop'],check=True,capture_output=True,timeout=30)
-        engine = create_async_engine(URL.create('postgresql+psycopg', database='postgres', query={'host':str(root)}))
-        self.addAsyncCleanup(engine.dispose)
-        self.sessions = async_sessionmaker(engine, expire_on_commit=False)
+        self.sessions = start_database(self, pg, root)
         self.enterContext(patch.object(sys,'path',[str(qa.API),*sys.path]))
         self.enterContext(patch.dict(sys.modules,qa.upstream_stubs()))
         from src.education import business_routes as rt
@@ -261,6 +255,48 @@ class OnlineProfileRecommendationTests(unittest.IsolatedAsyncioTestCase):
                 jobs = await self.b.rows(db, "SELECT status,budget_limit,budget_spent FROM ea.task_run WHERE operation='recommend'")
                 self.assertEqual(len(jobs), 2)
                 self.assertTrue(all(x['status']=='succeeded' and x['budget_limit']==x['budget_spent']==0 for x in jobs))
+
+    async def test_v2_boundary_handoff(self):
+        import profiling_runner
+        freeze = profiling_runner.freeze_online_projection
+
+        def fixture(*args, **kwargs):
+            # 只补齐研究二的 V2 合成字段，保留真实版本、证据与交接流程。
+            handoff, fields = freeze(*args, **kwargs)
+            issue, = fields['exposed_issues']['items']
+            issue.update(item_id='q1',question_type='code_text',source_difficulty='medium',
+                         error_category='careless_mistake',error_subtype='boundary_omission')
+            fields['profile_dimensions'] = dict(status='observed',source='fixture',method_version='v2',
+                knowledge_mastery={'concepts':{'java.condition':dict(
+                    knowledge_point_id=issue['knowledge_point_id'],mastery_tier='needs_consolidation',
+                    evidence_ids=[issue['evidence_id']],by_question_type={'boolean':{'Good':1}})}},
+                short_term_state={'recent_error_subtypes':['boundary_omission']})
+            return handoff, fields
+
+        first = await self.request(self.student, '/bindings/'+self.first_id)
+        submission = await self.submit(first, 'class A { boolean pass(int x) { return x > 60; } }')
+        with patch.object(profiling_runner,'freeze_online_projection',fixture):
+            grade = await self.grade(submission,60)
+        profile = await self.check_profile(1,None,[grade],{'Bad':1})
+        view = await self.recommend(profile,practice=True)
+        item, = view['items']
+        practice = item['practice']
+        self.assertEqual((practice['strategy'],practice['difficulty']),('targeted','medium'))
+        self.assertTrue(all(practice['match_relations'].values()))
+        source, = practice['sources']
+        self.assertEqual(source['error_subtype'],'boundary_omission')
+        self.assertEqual(source['evidence_id'],profile['evidence_manifest'][0]['evidence_id'])
+        path = '/evidence/'+source['evidence_id']+'/content'
+        self.assertEqual((await self.request(self.student,path))['submission_id'],submission)
+        async with self.sessions() as db:
+            row = await self.b.one(db, """SELECT r.provenance,i.evidence_id FROM ea.recommendation_version r
+                JOIN ea.recommendation_item i ON i.recommendation_version_id=r.id WHERE r.id=:id""",id=view['id'])
+            self.assertEqual(row['provenance'],profile['provenance'])
+            self.assertEqual(str(row['evidence_id']),source['evidence_id'])
+        await self.grade(submission,100,grade)
+        self.actor = self.student
+        self.assertEqual((await self.client.get(path)).status_code,409)
+        self.assertEqual((await self.client.get(item['open_api_path'])).status_code,409)
 
     async def test_two_java_submissions_and_correction(self):
         from src.education.recommendation_grades import next_profile_job

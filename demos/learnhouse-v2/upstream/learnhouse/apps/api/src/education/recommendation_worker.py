@@ -50,7 +50,7 @@ async def live_inputs(db, task):
     identity = Actor(str(task['requested_by']), student, task['org_id'], 'student', '', '', '', ())
     actor = await require_current_actor(db, identity)
     profile = await ri.current_profile(db, actor, course, student)
-    if not profile or str(profile['id']) != refs['profile_version_id'] or profile['version'] != refs['version']:
+    if not profile or ri.profile_blocked(profile) or str(profile['id']) != refs['profile_version_id'] or profile['version'] != refs['version']:
         raise AdapterError('STALE_PROFILE')
     records, live = await ri.evidence_scope(db, profile)
     if any(not ids.issubset(live) for ids in records.values()):

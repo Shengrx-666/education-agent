@@ -174,9 +174,9 @@ def verify(db, client, private, actor, sample):
         previous_event_id,event_no,action,actor_id,reason) SELECT org_id,course_id,usergroup_id,resource_version_id,
         policy_version_id,id,2,'withdraw',actor_id,'fixture' FROM ea.publication_event WHERE event_no=1""")
     empty = call('GET',base)
-    assert empty['state']=='no_content' and empty['reason']==view['reason'] and empty['items']==[]
+    assert empty['state']=='stale' and empty['invalidation']['code']=='resources_unavailable' and empty['items']==[]
     call('GET',link,404,'EXERCISE_UNAVAILABLE')
-    print('PASS membership revoked; withdrawn exercise removed while reason and history survive')
+    print('PASS membership revoked; withdrawn exercise links invalidated')
     t2 = register(pid)
     fixture_job(private,actor,t2,sample,abstain=True)
     upload(t2)
@@ -187,7 +187,7 @@ def verify(db, client, private, actor, sample):
     pid2 = profile_version(pid)
     upload(waiting,409,'STALE_PROFILE')
     call('GET',link,409,'STALE_RECOMMENDATION')
-    assert call('GET',base)['strategy']=='none'
+    assert call('GET',base)['state']=='stale'
     cancelled = register(pid2)
     db.execute("UPDATE ea.task_run SET status='cancelled',cancelled_at=now(),execution_epoch=1 WHERE id=%s",
                (cancelled['task_id'],))

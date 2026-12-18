@@ -109,7 +109,12 @@ async def resolve_exercises(db, actor, course_id, concept_ids, *, binding_id=Non
           AND ab.usergroup_id=ANY(CAST(:classes AS integer[]))
           AND (CAST(:binding AS uuid) IS NULL OR ab.id=CAST(:binding AS uuid))
           AND ab.status='assigned'
-          AND r.kind='exercise' AND r.archived_at IS NULL AND v.processing_state='ready'
+          AND r.kind='exercise' AND r.archived_at IS NULL
+          AND COALESCE(v.content->>'resource_purpose','practice')='practice'
+          AND COALESCE(v.source_manifest->>'resource_purpose','practice')='practice'
+          AND COALESCE(v.source_manifest->>'resource_kind','exercise')='exercise'
+          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v.content->'questions') q
+                          WHERE COALESCE(q->>'resource_purpose','practice') <> 'practice') AND v.processing_state='ready'
           AND (v.content->'assessment'->>'kind') IS DISTINCT FROM 'exam'
           AND pub.action='publish' AND NOT EXISTS (
               SELECT 1 FROM ea.publication_event newer

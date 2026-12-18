@@ -1,6 +1,9 @@
 """Effective grading through formal B with real transactions and an offline model response."""
 import json
 import os
+import secrets
+import socket
+import getpass
 from decimal import Decimal
 from pathlib import Path
 import subprocess
@@ -14,12 +17,31 @@ from research_adapter import AdapterError, ResearchAdapter
 from test_recommendation_worker import CLI
 
 
+def start_database(case, pg, root):
+    """只监听本机临时端口，使用随机密码，测试结束后关闭实例。"""
+    from sqlalchemy.engine import URL
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    password = secrets.token_hex(24)
+    pg.run(f"SET password_encryption='scram-sha-256'; ALTER ROLE CURRENT_USER PASSWORD '{password}'")
+    (pg.cluster/'pg_hba.conf').write_text('host postgres all 127.0.0.1/32 scram-sha-256\n')
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    ctl = [str(pg.bins/'pg_ctl'), '-D', str(pg.cluster)]
+    subprocess.run([*ctl,'-o',f"-h 127.0.0.1 -p {port} -k ''",'-l',str(root/'pg.log'),'-w','start'],
+                   check=True, capture_output=True, timeout=30)
+    case.addCleanup(subprocess.run,[*ctl,'-m','fast','-w','stop'],check=True,capture_output=True,timeout=30)
+    url = URL.create('postgresql+psycopg', username=getpass.getuser(), password=password,
+                     host='127.0.0.1', port=port, database='postgres')
+    engine = create_async_engine(url)
+    case.addAsyncCleanup(engine.dispose)
+    return async_sessionmaker(engine, expire_on_commit=False)
+
+
 @unittest.skipUnless(qa.DEPS, 'requires the isolated PostgreSQL test dependencies')
 class EffectiveGradeFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_grade_correction_to_current_recommendation(self):
-        from sqlalchemy.engine import URL
-        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
         root = Path(self.enterContext(TemporaryDirectory(prefix='grade-recommendation-')))
         pg = qa.SingleUserDatabase(root)
         pg.run('''ALTER TABLE public."user" ADD COLUMN username text DEFAULT 'QA',
@@ -43,13 +65,7 @@ class EffectiveGradeFlowTests(unittest.IsolatedAsyncioTestCase):
                 RETURNING id,org_id,course_id,usergroup_id
             ) INSERT INTO ea.assignment_recipient(org_id,course_id,binding_id,student_id,usergroup_id)
               SELECT org_id,course_id,id,2,usergroup_id FROM followup''')
-        ctl = [str(pg.bins/'pg_ctl'), '-D', str(pg.cluster)]
-        subprocess.run([*ctl,'-o',f"-k {root} -c listen_addresses=''",'-l',str(root/'pg.log'),'-w','start'],
-                       check=True, capture_output=True, timeout=30)
-        self.addCleanup(subprocess.run,[*ctl,'-m','fast','-w','stop'],check=True,capture_output=True,timeout=30)
-        engine = create_async_engine(URL.create('postgresql+psycopg', database='postgres', query={'host':str(root)}))
-        self.addAsyncCleanup(engine.dispose)
-        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        sessions = start_database(self, pg, root)
         self.enterContext(patch.object(sys,'path',[str(qa.API),*sys.path]))
         self.enterContext(patch.dict(sys.modules,qa.upstream_stubs()))
         from src.education import business as b, recommendation_import as ri
@@ -144,10 +160,11 @@ class EffectiveGradeFlowTests(unittest.IsolatedAsyncioTestCase):
         async with sessions() as db:
             unchanged = await ri.read_decision(db,student_actor,10,2)
             current_profile = await ri.current_profile(db,student_actor,10,2)
-            self.assertEqual(unchanged['id'], suggestion['id'])
-            self.assertEqual(unchanged['validated_profile_version_id'],str(current_profile['id']))
-            self.assertEqual(unchanged['state'],'ready')
-            self.assertEqual(unchanged['items'][0]['open_api_path'],suggestion['items'][0]['open_api_path'])
+            self.assertNotEqual(current_profile['id'], latest['id'])
+            self.assertNotEqual(unchanged['id'], suggestion['id'])
+            retired = await ri.read_decision(db,student_actor,10,2,suggestion['id'])
+            self.assertEqual(retired['state'],'stale')
+            self.assertEqual(retired['items'],[])
         await grade(70, repeated, item_scores=[{'item_id':'q1','score':30},{'item_id':'q2','score':40}])
         async with sessions() as db:
             updated = await ri.read_decision(db,student_actor,10,2)
