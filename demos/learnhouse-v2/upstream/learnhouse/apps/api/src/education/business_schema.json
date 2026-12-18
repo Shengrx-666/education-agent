@@ -602,6 +602,19 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "difficulty": {
+            "type": "string",
+            "enum": [
+              "foundation",
+              "standard",
+              "challenge"
+            ]
+          },
+          "rubric": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1500
+          },
           "item_id": {
             "type": "string"
           },
@@ -647,6 +660,11 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          "source_locator": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
           }
         },
         "required": [
@@ -685,6 +703,9 @@
             "items": {
               "$ref": "#/components/schemas/SourceRef"
             }
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/AssessmentPlan"
           }
         },
         "required": [
@@ -1387,6 +1408,17 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "item_progress": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "max_calls_per_item": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 8
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -2065,6 +2097,7 @@
           "answer_release": {
             "type": "string",
             "enum": [
+              "after_submit",
               "after_due",
               "after_effective",
               "never"
@@ -2096,6 +2129,15 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "attempts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "active_grants": {
+            "type": "array"
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -2156,6 +2198,11 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -2214,6 +2261,7 @@
           "answer_release": {
             "type": "string",
             "enum": [
+              "after_submit",
               "after_due",
               "after_effective",
               "never"
@@ -2411,6 +2459,17 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -2640,6 +2699,22 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "misconception": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "missing_points": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "logic_issue": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "boundary_issue": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
                 "item_id": {
                   "type": "string"
                 },
@@ -2837,6 +2912,15 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "teacher_evidence": {
+            "type": "object"
+          },
+          "course_id": {
+            "type": "integer"
+          },
+          "question_content": {
+            "$ref": "#/components/schemas/ResourceContent"
+          },
           "receipt": {
             "$ref": "#/components/schemas/SubmissionReceipt"
           },
@@ -3020,6 +3104,22 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "misconception": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "missing_points": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "logic_issue": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "boundary_issue": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
                 "item_id": {
                   "type": "string"
                 },
@@ -5319,6 +5419,10 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "itemwise": {
+            "const": true,
+            "description": "逐题调用，max_calls 为每题上限，教师按总题数确认。"
+          },
           "source_version_id": {
             "type": "string",
             "format": "uuid"
@@ -5368,7 +5472,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 8,
-            "description": "研究模型请求次数总上限，含逻辑步骤重试；与task_run.max_attempts(队列次数)和budget_limit(金额/配置单位)不同。"
+            "description": "逐题生成时为每题请求次数上限，其他模式为整套请求次数上限，含逻辑步骤重试；与task_run.max_attempts(队列次数)和budget_limit(金额/配置单位)不同。"
           },
           "resource_kind": {
             "type": "string",
@@ -5386,6 +5490,9 @@
               "challenge"
             ],
             "default": "standard"
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/AssessmentPlan"
           }
         },
         "required": [
@@ -5482,6 +5589,9 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "saved_assessment": {
+            "enum": ["luna-20261216", "luna-20261217"]
+          },
           "source_version_id": {
             "type": "string",
             "format": "uuid"
@@ -5515,6 +5625,9 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 10
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/AssessmentPlan"
           }
         },
         "required": [
@@ -5526,7 +5639,7 @@
           "budget_limit",
           "max_attempts"
         ],
-        "description": "固定Java布尔表达式判断题模板；无target_student_id、max_calls或付费授权字段，不虚构学生、不调用模型、不执行学生代码。"
+        "description": "不调用模型。提供 assessment 时根据指定教材组题，否则沿用固定判断题模板。"
       },
       "SharedNoteView": {
         "type": "object",
@@ -5573,6 +5686,113 @@
           }
         },
         "description": "学生明确teacher_read分享的note正文；不需要profile_use、不需要先生成evidence_event或profile_version。仅读授权的笔记/片段副本，不扩展到其他私人笔记。"
+      },
+      "ItemRetry": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": "integer", "minimum": 1, "maximum": 20},
+          "confirm_paid": {"const": true},
+          "budget_limit": {"type": "number", "exclusiveMinimum": 0}
+        },
+        "required": ["number", "confirm_paid", "budget_limit"]
+      },
+      "AssessmentPlan": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "total_points": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600
+          },
+          "distribution": {
+            "type": "object",
+            "properties": {
+              "foundation": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "standard": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "challenge": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              }
+            },
+            "required": [
+              "foundation",
+              "standard",
+              "challenge"
+            ],
+            "additionalProperties": false
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "exercise",
+              "exam"
+            ]
+          },
+          "difficulty": {
+            "type": "string",
+            "enum": [
+              "foundation",
+              "standard",
+              "challenge"
+            ]
+          },
+          "sections": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "single_choice",
+                    "boolean",
+                    "short_answer",
+                    "code_text"
+                  ]
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 20
+                },
+                "points": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "type",
+                "count",
+                "points"
+              ]
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "difficulty",
+          "sections"
+        ]
       }
     }
   }

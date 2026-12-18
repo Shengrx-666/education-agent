@@ -1740,6 +1740,200 @@
         "x-implementation-status": "implemented"
       }
     },
+    "/tasks/{task_id}/retry-item": {
+      "post": {
+        "operationId": "retryAssessmentItem",
+        "summary": "单独重试一道失败题目",
+        "description": "原教师确认付费后，沿用原教材与组题计划。返回新的任务，已完成的题目保留。结果未知时禁止重试。",
+        "tags": [
+          "education"
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功；仅描述此操作完成的阶段，后续异步阶段见task/pipeline状态。",
+            "headers": {
+              "ETag": {
+                "description": "当前读表示或被修改聚合的强ETag；写命令原样回传If-Match。",
+                "schema": {
+                  "type": "string",
+                  "description": "服务端强ETag；客户端原样用于If-Match，不解析为数据库version。"
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "Idempotency-Replayed": {
+                "description": "相同已完成请求重放；重放前仍检查当前权限。",
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求格式错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "登录失效或匿名",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "身份类型/范围/动作被拒绝",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "对象不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "状态/幂等键/链头冲突",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match或expected_version过期",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "字段/评分范围不合法",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "缺少写入前置版本头",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "速率或预算限制",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "模型未配置或必需依赖不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-pages": [
+          "T06",
+          "A05"
+        ],
+        "x-permissions": "own student recommendation with current course membership, owner course action or operations.manage",
+        "x-tables": [
+          "ea.task_run",
+          "ea.audit_event",
+          "ea.outbox_event"
+        ],
+        "x-transaction-preconditions": "要求 If-Match、expected_execution_epoch 与幂等键。cancel 限排队和运行中任务，阻止迟到结果应用。recover 限正式 B 租约结束后的封存产物。retry 返回 409。",
+        "x-implementation-status": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemRetry"
+              }
+            }
+          }
+        },
+        "x-idempotency": {
+          "required": true,
+          "same_key_different_hash": "409 IDEMPOTENCY_CONFLICT",
+          "replay_rechecks_current_authorization": true,
+          "storage": "专用attempt/submission/task唯一键；其他命令ea.outbox_event command.receipt，业务与回执同事务"
+        },
+        "x-concurrency": {
+          "If-Match": "required",
+          "missing": 428,
+          "stale": 412,
+          "locking": "事务中锁定前置聚合/链头并再次比较；GET时ETag不是锁"
+        }
+      }
+    },
     "/tasks/{task_id}/commands": {
       "post": {
         "operationId": "commandEducationTask",
@@ -7810,6 +8004,19 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "difficulty": {
+            "type": "string",
+            "enum": [
+              "foundation",
+              "standard",
+              "challenge"
+            ]
+          },
+          "rubric": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1500
+          },
           "item_id": {
             "type": "string"
           },
@@ -7855,6 +8062,11 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          "source_locator": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
           }
         },
         "required": [
@@ -7893,6 +8105,9 @@
             "items": {
               "$ref": "#/components/schemas/SourceRef"
             }
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/AssessmentPlan"
           }
         },
         "required": [
@@ -8591,10 +8806,141 @@
         "required": [],
         "description": "仅对象编号，不含prompt、回答、学生作答或隐藏思维链。"
       },
+      "ItemRetry": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "confirm_paid": {
+            "const": true
+          },
+          "budget_limit": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "number",
+          "confirm_paid",
+          "budget_limit"
+        ]
+      },
+      "AssessmentPlan": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "total_points": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600
+          },
+          "distribution": {
+            "type": "object",
+            "properties": {
+              "foundation": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "standard": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "challenge": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              }
+            },
+            "required": [
+              "foundation",
+              "standard",
+              "challenge"
+            ],
+            "additionalProperties": false
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "exercise",
+              "exam"
+            ]
+          },
+          "difficulty": {
+            "type": "string",
+            "enum": [
+              "foundation",
+              "standard",
+              "challenge"
+            ]
+          },
+          "sections": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "single_choice",
+                    "boolean",
+                    "short_answer",
+                    "code_text"
+                  ]
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 20
+                },
+                "points": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                }
+              },
+              "required": [
+                "type",
+                "count",
+                "points"
+              ]
+            }
+          }
+        },
+        "required": [
+          "kind",
+          "difficulty",
+          "sections"
+        ]
+      },
       "TaskView": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "item_progress": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "max_calls_per_item": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 8
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -9273,6 +9619,7 @@
           "answer_release": {
             "type": "string",
             "enum": [
+              "after_submit",
               "after_due",
               "after_effective",
               "never"
@@ -9304,6 +9651,15 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "attempts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "active_grants": {
+            "type": "array"
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -9364,6 +9720,11 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -9422,6 +9783,7 @@
           "answer_release": {
             "type": "string",
             "enum": [
+              "after_submit",
               "after_due",
               "after_effective",
               "never"
@@ -9619,6 +9981,17 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -9848,6 +10221,22 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "misconception": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "missing_points": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "logic_issue": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "boundary_issue": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
                 "item_id": {
                   "type": "string"
                 },
@@ -10045,6 +10434,15 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "teacher_evidence": {
+            "type": "object"
+          },
+          "course_id": {
+            "type": "integer"
+          },
+          "question_content": {
+            "$ref": "#/components/schemas/ResourceContent"
+          },
           "receipt": {
             "$ref": "#/components/schemas/SubmissionReceipt"
           },
@@ -10228,6 +10626,22 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "misconception": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "missing_points": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "logic_issue": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                "boundary_issue": {
+                  "type": "string",
+                  "maxLength": 2000
+                },
                 "item_id": {
                   "type": "string"
                 },
@@ -12527,6 +12941,10 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "itemwise": {
+            "const": true,
+            "description": "逐题调用，max_calls 为每题上限，教师按总题数确认。"
+          },
           "source_version_id": {
             "type": "string",
             "format": "uuid"
@@ -12576,7 +12994,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 8,
-            "description": "研究模型请求次数总上限，含逻辑步骤重试；与task_run.max_attempts(队列次数)和budget_limit(金额/配置单位)不同。"
+            "description": "逐题生成时为每题请求次数上限，其他模式为整套请求次数上限，含逻辑步骤重试；与task_run.max_attempts(队列次数)和budget_limit(金额/配置单位)不同。"
           },
           "resource_kind": {
             "type": "string",
@@ -12594,6 +13012,9 @@
               "challenge"
             ],
             "default": "standard"
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/AssessmentPlan"
           }
         },
         "required": [
@@ -12660,10 +13081,11 @@
             "type": "string",
             "enum": [
               "preview",
-              "execute"
+              "execute",
+              "fixture"
             ],
             "default": "preview",
-            "description": "默认preview且不读取模型配置；execute另需服务端受信PaidAuthorization。浏览器不能上传授权对象或付费同意布尔值。"
+            "description": "fixture仅限服务端显式配置的合成联调课程，使用固定响应且预算为零。execute需教师确认且由服务端授权，preview不产生候选。"
           },
           "max_calls": {
             "type": "integer",
@@ -12689,6 +13111,9 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "saved_assessment": {
+            "enum": ["luna-20261216", "luna-20261217"]
+          },
           "source_version_id": {
             "type": "string",
             "format": "uuid"
@@ -12722,6 +13147,9 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 10
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/AssessmentPlan"
           }
         },
         "required": [
@@ -12733,7 +13161,7 @@
           "budget_limit",
           "max_attempts"
         ],
-        "description": "固定Java布尔表达式判断题模板；无target_student_id、max_calls或付费授权字段，不虚构学生、不调用模型、不执行学生代码。"
+        "description": "不调用模型。提供 assessment 时根据指定教材组题，否则沿用固定判断题模板。"
       },
       "SharedNoteView": {
         "type": "object",

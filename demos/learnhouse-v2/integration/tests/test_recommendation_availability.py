@@ -66,6 +66,15 @@ class AttemptEligibilityTests(unittest.TestCase):
     def option(self):
         return mapping.attempt_option(**self.data)
 
+    def test_timed_out_draft_consumes_capacity_without_resuming(self):
+        draft = dict(self.attempt(status='draft'), deadline=self.now.isoformat())
+        self.data.update(attempts=[draft])
+        self.assertIsNone(self.option())
+        self.data.update(max_attempts=2)
+        self.assertEqual(self.option()['kind'], 'normal')
+        draft['deadline'] = self.now + timedelta(seconds=1)
+        self.assertEqual(self.option()['kind'], 'resume')
+
     def test_normal_window_and_capacity(self):
         self.assertEqual(self.option()['kind'], 'normal')
         self.data['attempts'] = [self.attempt()]
@@ -197,6 +206,7 @@ class AvailabilityTests(unittest.IsolatedAsyncioTestCase):
                    'expires_at': now+timedelta(hours=1), 'revoked_at': None, 'allowed_attempts': 1}]}
         business.rows.return_value = [deepcopy(row)]
         result = await mapping.resolve_exercises(None, self.actor, 10, ['java.condition'])
+        self.assertIn("IS DISTINCT FROM 'exam'", business.rows.await_args.args[1])
         self.assertEqual(result['state'], 'ready')
         self.assertEqual(result['items'][0]['start_option']['resubmission_grant_id'], 'grant')
         self.assertFalse(any(key.startswith('_') for key in result['items'][0]))

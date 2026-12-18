@@ -28,6 +28,7 @@ import {
   ArrowClockwise,
 } from '@phosphor-icons/react'
 import {
+  AIButton,
   DashPage,
   DashPageHeader,
   Panel,
@@ -612,10 +613,10 @@ function Workspace(props: WorkspaceProps) {
     return <Resource role={role} id={id} notify={notify} />
   if (sub === 'bindings' && id)
     return <Binding role={role} id={id} notify={notify} />
-  if (sub === 'attempts' && id) return <Attempt id={id} notify={notify} />
+  if (sub === 'attempts' && id) return <Attempt key={id} id={id} notify={notify} />
   if (sub === 'submissions' && id)
-    return <Submission role={role} id={id} notify={notify} />
-  if (sub === 'tasks' && id) return <Task id={id} />
+    return <Submission key={id} role={role} id={id} notify={notify} />
+  if (sub === 'tasks' && id) return <Task key={id} id={id} />
   return (
     <Home
       role={role}
@@ -853,7 +854,7 @@ function Course({
               </Link>
             ))}
           </nav>
-          {tab === 'generate' && <Generator course={d} notify={notify} />}
+          {tab === 'generate' && <Generator key={d.course.id} course={d} notify={notify} />}
           {tab === 'state' && (
             <LearningState
               course={d}
@@ -925,6 +926,7 @@ function Course({
                           <h3>{r.title || '课程资源'}</h3>
                           <p>
                             {label(r.kind)}
+                            {r.kind === 'exercise' && <> · 编号 {r.id.slice(0, 8)}</>}
                             {role === 'teacher' && (
                               <> · 第 {r.version} 版{r.forced_review && ' · 需要教师复核'}</>
                             )}
@@ -1147,6 +1149,23 @@ function SourceForm({
     </Panel>
   )
 }
+const questionTypes: Record<string, string> = {
+  single_choice: '单选题',
+  boolean: '判断题',
+  short_answer: '简答题',
+  code_text: '编程题',
+}
+const levels: Record<string, string> = { foundation: '基础', standard: '中等', challenge: '困难' }
+
+function initialSections(exam: boolean) {
+  return Object.keys(questionTypes).map((type, i) => ({
+    type,
+    enabled: true,
+    count: String(exam ? [4, 2, 2, 2][i] : 1),
+    points: String(exam ? [5, 5, 10, 25][i] : [2, 2, 6, 10][i]),
+  }))
+}
+
 function Generator({
   course: d,
   notify,
@@ -1154,15 +1173,14 @@ function Generator({
   course: D
   notify: (s: string) => void
 }) {
+  const courses = useRemote('/courses')
   const executeCapability = d.capabilities?.find((value: D) => value.key === 'generation_execute')
   const router = useRouter(),
     sources = (d.resources || []).filter(
       (r: D) => r.kind === 'source_text' || r.kind === 'lesson'
     ),
     [source, setSource] = useState(sources[0]?.id || ''),
-    [requirement, setRequirement] = useState(
-      '练习 Java 布尔表达式、条件判断与短路求值。'
-    ),
+    [requirement, setRequirement] = useState(''),
     [selected, setSelected] = useState<string[]>(
       (d.knowledge_points || []).filter((point: D) =>
         !executeCapability || executeCapability.concept_codes?.includes(point.code)).map((point: D) => point.id)
@@ -1171,18 +1189,45 @@ function Generator({
     [error, setError] = useState(''),
     [generationMode, setGenerationMode] = useState(executeCapability ? 'execute' : 'rule_template'),
     [resourceKind, setResourceKind] = useState('exercise'),
+    [layout, setLayout] = useState('exercise'),
+    [target, setTarget] = useState(''),
+    [duration, setDuration] = useState('0'),
+    [ratios, setRatios] = useState<Record<string, string>>({ foundation: '40', standard: '40', challenge: '20' }),
+    [rows, setRows] = useState(() => initialSections(false)),
     [difficulty, setDifficulty] = useState('standard'),
     [confirmed, setConfirmed] = useState(false),
     [budgetLimit, setBudgetLimit] = useState(''),
-    [maxCalls, setMaxCalls] = useState(8)
+    [maxCalls, setMaxCalls] = useState(4)
   const fixtureMode = generationMode === 'fixture'
   const executeMode = generationMode === 'execute'
+  const configured = !fixtureMode && (!executeMode || resourceKind === 'exercise') && layout !== 'default'
+  const offline = configured && !executeMode
+  const distribution = Object.fromEntries(Object.entries(ratios).map(([key, value]) => [key, Number(value)]))
+  const percent = Object.values(distribution).reduce((a,b) => a+b, 0)
+  const exam = layout === 'exam'
+  const sections = rows.filter((row) => row.enabled).map(({ type, count, points }) => ({
+    type, count: Number(count), points: Number(points),
+  }))
+  const count = sections.reduce((sum, row) => sum + row.count, 0)
+  const total = sections.reduce((sum, row) => sum + row.count * row.points, 0)
+  const kindLabel = layout === 'exam' ? '试卷' : '练习'
   const fixtureCapability = d.capabilities?.some((value: D) => value.key === 'generation_fixture')
   const eligibleTargets = (d.knowledge_points || []).filter(
-    (point: D) => executeMode ? executeCapability?.concept_codes?.includes(point.code) : point.code === 'java.condition'
+    (point: D) => executeMode ? executeCapability?.concept_codes?.includes(point.code)
+      : fixtureMode ? point.code === 'java.condition'
+        : !offline || ['java.boolean', 'java.condition'].includes(point.code)
   )
+  const targets = selected.filter((id) => eligibleTargets.some((point: D) => point.id === id))
+  const issue = !targets.length ? '请至少选择一个目标知识点。'
+    : !configured ? ''
+    : !sections.length ? '请至少勾选一种题型。'
+    : target && Number(target) !== total ? `当前合计 ${total} 分，请调整至目标总分 ${target} 分。`
+    : percent !== 100 ? '难度占比之和应为 100%。'
+    : count > 20 ? '总题数不能超过 20 题。'
+    : count < targets.length ? '题数不能少于选中的知识点数。' : ''
   async function generate(e: React.FormEvent) {
     e.preventDefault()
+    if (issue || busy || !source || (executeMode && (!confirmed || !budgetLimit))) return
     setBusy(true)
     setError('')
     try {
@@ -1192,17 +1237,19 @@ function Generator({
         body: {
           ...((fixtureMode || executeMode)
             ? { mode: 'course_generator', run_mode: generationMode, resource_kind: resourceKind, difficulty,
-                max_calls: fixtureMode ? 4 : maxCalls, ...(executeMode ? { confirm_paid: confirmed } : {}) }
+                max_calls: fixtureMode ? 4 : maxCalls, ...(executeMode ? { confirm_paid: confirmed, ...(configured ? { itemwise: true } : {}) } : {}) }
             : { mode: 'rule_template' }),
           source_version_id: source,
           policy_version_id: d.policy_version_id,
-          knowledge_point_ids: selected,
-          requirement,
+          knowledge_point_ids: targets,
+          ...(configured ? { assessment: { kind: layout, difficulty, sections, distribution,
+            duration_minutes: Number(duration), ...(target ? { total_points: Number(target) } : {}) } } : {}),
+          requirement: requirement.trim() || '按所选教材、知识点与组题设置生成。',
           budget_limit: executeMode ? Number(budgetLimit) : 0,
           max_attempts: 1,
         },
       })
-      notify(executeMode ? '已提交课程资源生成任务' : fixtureMode ? '合成候选已生成，请审核后发布' : '规则练习已生成，请检查后发布')
+      notify(executeMode ? '已提交课程资源生成任务' : fixtureMode ? '合成候选已生成，请审核后发布' : '规则' + (configured ? kindLabel : '练习') + '已生成，请检查后发布')
       if (task.result_refs?.resource_id)
         router.push(
           pathFor('teacher', `/resources/${task.result_refs.resource_id}`)
@@ -1216,17 +1263,23 @@ function Generator({
   }
   return (
     <div className="edu-split">
-      <Panel padded>
-        <form className="edu-form" onSubmit={generate}>
-          <h2>按课程资料备课</h2>
+      <Panel padded className="min-w-0">
+        <form className="edu-form grid-cols-1" onSubmit={generate}
+          onChange={(event) => {
+            if (event.target.name !== 'confirm_paid') setConfirmed(false)
+          }}>
+          <h2>智能教学资源生成</h2>
           <p className="edu-muted">
-            选择教材、知识点和教学目标，生成讲义或配套练习，审核后可发布给班级。
+            选择教材和目标知识点，生成练习、试卷或讲义，审核后可发布给班级。
           </p>
           {(fixtureCapability || executeCapability) && (
             <Field label="生成方式">
               <select className={INPUT} value={generationMode} onChange={(e) => {
                 const mode = e.target.value
                 setGenerationMode(mode)
+                if (mode === 'rule_template') setResourceKind('exercise')
+                if (mode === 'fixture') setLayout('default')
+                else if (fixtureMode) { setLayout('exercise'); setRows(initialSections(false)); setTarget(''); setDuration('0') }
                 setConfirmed(false)
                 setSelected((d.knowledge_points || []).filter((point: D) =>
                   mode === 'rule_template' || (mode === 'fixture' && point.code === 'java.condition') ||
@@ -1239,23 +1292,14 @@ function Generator({
               </select>
             </Field>
           )}
-          {(fixtureMode || executeMode) && (
-            <>
-              <Field label="资源类型">
-                <select className={INPUT} value={resourceKind} onChange={(e) => setResourceKind(e.target.value)}>
-                  <option value="exercise">配套练习</option>
-                  <option value="lesson">讲义与讲解例题</option>
-                </select>
-              </Field>
-              <Field label="难度">
-                <select className={INPUT} value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>
-                  <option value="foundation">基础</option>
-                  <option value="standard">标准</option>
-                  <option value="challenge">挑战</option>
-                </select>
-              </Field>
-            </>
-          )}
+          <Field label="课程">
+            <select className={INPUT} value={d.course.id}
+              onChange={(e) => router.push(pathFor('teacher', `/courses/${e.target.value}/generate`))}>
+              <option value={d.course.id}>{d.course.name}</option>
+              {items(courses.data).filter((c: D) => c.id !== d.course.id).map((c: D) =>
+                <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </Field>
           <Field label="来源资料">
             <select
               className={INPUT}
@@ -1271,10 +1315,12 @@ function Generator({
               ))}
             </select>
           </Field>
-          <fieldset>
-            <legend className="edu-small font-semibold mb-2">目标知识点</legend>
-            <div className="edu-stack">
-              {((fixtureMode || executeMode) ? eligibleTargets : d.knowledge_points)?.map((k: D) => (
+          <details className="rounded-lh-control border border-lh-border p-3">
+            <summary className="cursor-pointer text-lh-ui">
+              <strong>目标知识点（多选）</strong> · {eligibleTargets.filter((k: D) => targets.includes(k.id)).map((k: D) => k.label).join('、') || '请选择'}
+            </summary>
+            <div className="edu-stack mt-3 max-h-48 overflow-auto">
+              {eligibleTargets.map((k: D) => (
                 <label key={k.id} className="edu-inline">
                   <input
                     type="checkbox"
@@ -1292,14 +1338,102 @@ function Generator({
                 </label>
               ))}
             </div>
+          </details>
+          <fieldset>
+            <legend className="font-semibold mb-2">资源类型</legend>
+            <div className="edu-inline">
+              {['讲义', '练习', '试卷'].map((name, i) => (
+                <label key={name} className="edu-inline cursor-pointer rounded-lh-control border border-lh-border px-3 py-2 has-checked:bg-lh-surface-muted has-checked:font-semibold has-disabled:opacity-50">
+                  <input type="radio" name="resource" disabled={i === 0 ? generationMode === 'rule_template' : i === 2 && fixtureMode}
+                    checked={resourceKind === 'lesson' ? i === 0 : exam ? i === 2 : i === 1}
+                    onChange={() => {
+                      setResourceKind(i === 0 ? 'lesson' : 'exercise')
+                      setLayout(i === 2 ? 'exam' : fixtureMode ? 'default' : 'exercise')
+                      setRows(initialSections(i === 2))
+                      setTarget(i === 2 ? '100' : '')
+                      setDuration(i === 2 ? '90' : '0')
+                    }} />
+                  {name}
+                </label>
+              ))}
+            </div>
           </fieldset>
-          <Field label="教学目标与要求">
+          {!exam && resourceKind === 'exercise' && !fixtureMode && (
+            <label className="edu-inline">
+              <input type="checkbox" checked={layout === 'default'}
+                onChange={(e) => setLayout(e.target.checked ? 'default' : 'exercise')} />
+              {executeMode ? '使用默认配套练习' : '使用固定练习（两道判断题）'}
+            </label>
+          )}
+          {!configured && (fixtureMode || executeMode) && (
+              <Field label="难度">
+                <select className={INPUT} value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>
+                  <option value="foundation">基础</option>
+                  <option value="standard">中等</option>
+                  <option value="challenge">困难</option>
+                </select>
+              </Field>
+          )}
+          {configured && (
+            <fieldset className="min-w-0">
+              <legend className="font-semibold mb-2">题型与分值</legend>
+              <p className="edu-small edu-muted mb-3">勾选需要的题型。总计最多 20 题，每题 1 至 100 整分。</p>
+              <div className="grid grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-lh-inline text-lh-ui tabular-nums">
+                <span>题型</span><span>题数</span><span>每题分值</span><span>小计</span>
+                {rows.map((row) => (
+                  <React.Fragment key={row.type}>
+                    <label className="edu-inline">
+                      <input type="checkbox" checked={row.enabled} onChange={() =>
+                        setRows(rows.map((r) => r.type === row.type ? { ...r, enabled: !r.enabled } : r))} />
+                      {questionTypes[row.type]}
+                    </label>
+                    {(['count', 'points'] as const).map((field) => (
+                      <input key={field} className={INPUT + ' min-w-0'} type="number" required
+                        aria-label={questionTypes[row.type] + (field === 'count' ? '题数' : '每题分值')}
+                        min={1} max={field === 'count' ? 20 : 100}
+                        disabled={!row.enabled}
+                        value={row[field]} onChange={(e) => {
+                          const value = e.target.value
+                          setRows(rows.map((r) => r.type === row.type ? { ...r, [field]: value } : r))
+                        }} />
+                    ))}
+                    <span className="text-end">{row.enabled ? Number(row.count) * Number(row.points) : '—'}</span>
+                  </React.Fragment>
+                ))}
+              </div>
+              <output className="block text-end font-semibold mt-3">{count} 题 · 共 {total} 分</output>
+              <div className="edu-form-row my-4">
+                <Field label={exam ? '目标总分（必填）' : '目标总分（选填）'}>
+                  <input className={INPUT} type="number" min={1} max={2000} required={exam}
+                    value={target} placeholder="按题型合计" onChange={(e) => setTarget(e.target.value)} />
+                </Field>
+                <Field label={exam ? '考试时长（分钟）' : '限时（分钟，0 不限时）'}>
+                  <input className={INPUT} type="number" min={exam ? 1 : 0} max={600} required
+                    value={duration} onChange={(e) => setDuration(e.target.value)} />
+                </Field>
+              </div>
+              <div className="edu-inline justify-between mb-2">
+                <strong>难度占比</strong>
+                <output>合计 {percent}%</output>
+              </div>
+              <div className="grid grid-cols-3 gap-lh-inline">
+                {Object.entries(levels).map(([key, name]) => (
+                  <Field key={key} label={name + '（%）'}>
+                    <input className={INPUT} type="number" min={0} max={100} required
+                      value={ratios[key]} onChange={(e) => setRatios({ ...ratios, [key]: e.target.value })} />
+                  </Field>
+                ))}
+              </div>
+            </fieldset>
+          )}
+          {offline && <Notice>请选择 Java 条件与逻辑课程教材。离线组题仅支持布尔表达式与条件分支。</Notice>}
+          {issue && <Notice error>{issue}</Notice>}
+          <Field label={offline ? '附加要求（作为卷首说明，不影响离线模板）' : '附加要求'}>
             <textarea
               className={TEXTAREA}
               value={requirement}
               maxLength={4000}
               onChange={(e) => setRequirement(e.target.value)}
-              required
             />
           </Field>
           {executeMode && (
@@ -1309,38 +1443,55 @@ function Generator({
                   max={executeCapability.maximum_task_budget} required value={budgetLimit}
                   onChange={(e) => { setBudgetLimit(e.target.value); setConfirmed(false) }} />
               </Field>
-              <Field label="模型请求次数上限">
+              <Field label={configured ? `每题请求上限（共 ${count} 题，最多 ${count * maxCalls} 次请求，共用课程审批额度）` : '模型请求次数上限'}>
                 <input className={INPUT} type="number" min={2} max={8} required value={maxCalls}
                   onChange={(e) => { setMaxCalls(Number(e.target.value)); setConfirmed(false) }} />
               </Field>
               <label className="edu-inline">
-                <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} required />
+                <input type="checkbox" name="confirm_paid" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} required />
                 我确认本次备课会发送所选资料和教学要求给模型，供应商可能计费。
               </label>
             </>
           )}
           {error && <Notice error>{error}</Notice>}
           <div>
-            <Button
-              variant="primary"
-              type="submit"
-              loading={busy}
-              disabled={!source || !selected.length || (fixtureMode && selected.length !== 1) ||
-                (executeMode && (!confirmed || !budgetLimit))}
-            >
-              {executeMode ? '提交课程资源生成任务' : fixtureMode ? '生成合成候选' : '生成规则练习'}
-            </Button>
+            {executeMode ? (
+              <AIButton type="submit" disabled={busy || !source || !!issue || !confirmed || !budgetLimit}>
+                {busy ? '正在提交…' : '开始生成'}
+              </AIButton>
+            ) : (
+              <Button variant="primary" type="submit" loading={busy}
+                disabled={!source || !!issue || (fixtureMode && targets.length !== 1)}>
+                开始生成
+              </Button>
+            )}
           </div>
         </form>
       </Panel>
-      <Panel padded className="edu-stack">
+      <Panel padded className="edu-stack min-[1101px]:sticky min-[1101px]:top-20">
         <div className="edu-inline">
           <ListChecks size={25} />
-          <h3>本次生成方式</h3>
+          <h3>生成预览</h3>
         </div>
-        <p>{executeMode ? '按教材和教学目标生成' : fixtureMode ? '固定响应的课程样例' : '固定 Java 判断题模板'}</p>
+        <p>{configured ? (executeMode ? '模型生成' : '离线模板') + ' · ' + kindLabel + ` · ${count} 题 / ${total} 分` : executeMode ? '按教材和教学目标生成' : fixtureMode ? '固定响应的课程样例' : '固定 Java 判断题模板'}</p>
+        {configured && (
+          <dl className="grid grid-cols-[1fr_auto] gap-2 text-lh-ui tabular-nums">
+            {sections.map((row) => (
+              <React.Fragment key={row.type}>
+                <dt>{questionTypes[row.type]} · {row.count} 题</dt>
+                <dd className="text-end">{row.count * row.points} 分</dd>
+              </React.Fragment>
+            ))}
+            <dt>作答时长</dt>
+            <dd className="text-end">{Number(duration) ? duration + ' 分钟' : '不限时'}</dd>
+            {executeMode && <>
+              <dt>模型请求上限</dt>
+              <dd className="text-end">{count * maxCalls} 次</dd>
+            </>}
+          </dl>
+        )}
         <p className="edu-small edu-muted">
-          {executeMode || fixtureMode ? '讲义发布后可阅读。练习发布并布置后，推荐系统可按画像匹配给学生。' : '规则模板生成两道布尔判断题。'}
+          {configured ? '发布前请逐题核对教材出处、答案和分值。试卷按作业布置，简答题和编程题由教师批阅，平台不运行代码。' : executeMode || fixtureMode ? '讲义发布后可阅读。练习发布并布置后，推荐系统可按画像匹配给学生。' : '规则模板生成两道布尔判断题。'}
         </p>
         <Notice>
           {executeCapability || fixtureCapability
@@ -1354,17 +1505,30 @@ function Generator({
 
 function Questions({
   content,
+  teacherPoints,
   answers,
   onChange,
   readOnly = false,
 }: {
   content: D
+  teacherPoints?: D[]
   answers?: D[]
   onChange?: (id: string, value: any) => void
   readOnly?: boolean
 }) {
   return (
     <div className="edu-stack">
+      {content?.assessment && (
+        <div className="edu-inline">
+          <StatusPill status="neutral">
+            {!content.assessment.distribution && levels[content.assessment.difficulty]}{content.assessment.kind === 'exam' ? '试卷' : '练习'}
+          </StatusPill>
+          {content.assessment.duration_minutes > 0 && <span>{content.assessment.duration_minutes} 分钟</span>}
+          {content.assessment.sections.map((row: D) => (
+            <span key={row.type} className="edu-small">{questionTypes[row.type]} {row.count} × {row.points} 分</span>
+          ))}
+        </div>
+      )}
       {content?.body_text && (
         <Panel padded>
           <p className="edu-content">{content.body_text}</p>
@@ -1375,10 +1539,21 @@ function Questions({
         return (
           <Panel className="edu-question" key={q.item_id}>
             <div className="edu-inline justify-between">
-              <h3>题目 {i + 1}</h3>
+              <h3>{i + 1}. {questionTypes[q.type] || '题目'}{q.difficulty && ` · ${levels[q.difficulty] || q.difficulty}`}</h3>
               <span className="edu-small edu-muted">{q.maximum_score} 分</span>
             </div>
             <p className="edu-content my-4">{q.prompt}</p>
+            {(!onChange || readOnly) && q.choices?.map((c: D) => (
+              <p className="edu-content mb-2" key={c.key}>{c.key}. {c.label}</p>
+            ))}
+            {q.rubric && <p className="edu-small edu-muted mb-3">评分标准 · {q.rubric}</p>}
+            {teacherPoints && q.source_locator && (
+              <div className="edu-small edu-muted">
+                <p>知识点：{q.knowledge_point_ids?.map((id: string) =>
+                  teacherPoints.find((point) => point.id === id)?.label || id).join('、')}</p>
+                <p className="edu-content">教材出处：{q.source_locator}</p>
+              </div>
+            )}
             {onChange && !readOnly ? (
               q.type === 'boolean' ? (
                 <div className="edu-choices">
@@ -1397,20 +1572,22 @@ function Questions({
               ) : q.type === 'single_choice' ? (
                 <div className="edu-choices">
                   {q.choices?.map((c: D) => (
-                    <label className="edu-choice" key={c.id || c.value}>
+                    <label className="edu-choice" key={c.key}>
                       <input
                         type="radio"
                         name={q.item_id}
-                        checked={value === (c.id || c.value)}
-                        onChange={() => onChange(q.item_id, c.id || c.value)}
+                        checked={value === c.key}
+                        onChange={() => onChange(q.item_id, c.key)}
                       />
-                      {c.text || c.label}
+                      {c.key}. {c.label}
                     </label>
                   ))}
                 </div>
               ) : (
                 <textarea
-                  className={TEXTAREA + ' font-mono'}
+                  className={q.type === 'code_text' ? TEXTAREA + ' font-mono' : TEXTAREA}
+                  aria-label={`第 ${i + 1} 题作答`}
+                  maxLength={20000}
                   rows={q.type === 'code_text' ? 9 : 4}
                   value={value ?? ''}
                   onChange={(e) => onChange(q.item_id, e.target.value)}
@@ -1424,7 +1601,7 @@ function Questions({
             ) : (
               answers && (
                 <div className="edu-notice">
-                  <span>
+                  <span className="edu-content">
                     作答：
                     {value === true
                       ? 'true'
@@ -1520,16 +1697,17 @@ function Resource({
               {role === 'teacher' && (
                 <span>
                   {d.version.generation_mode === 'rule_template'
-                    ? '规则模板'
+                    ? '离线组题'
                     : d.version.generation_mode === 'research_generator'
                       ? '研究生成候选'
                       : '课程资料'}
                 </span>
               )}
               <span>{label(d.version.provenance)}</span>
+              {d.kind === 'exercise' && <span>编号 {d.version.id.slice(0, 8)}</span>}
             </div>
             <div className="edu-split">
-              <Questions content={d.content} />
+              <Questions content={d.content} teacherPoints={role === 'teacher' ? course.data?.knowledge_points || [] : undefined} />
               <div className="edu-stack">
                 {role === 'teacher' && d.source_materials?.length > 0 && (
                   <Panel padded className="edu-stack">
@@ -1691,7 +1869,7 @@ function Resource({
                         d.restricted_content.answers ||
                         []
                       ).map((a: D, i: number) => (
-                        <p key={i} className="edu-small">
+                        <p key={i} className="edu-small edu-content">
                           {a.item_id}：{String(a.value ?? a.answer)}{' '}
                           {a.rationale || a.explanation}
                         </p>
@@ -1753,11 +1931,13 @@ function BindingForm({
   notify: (s: string) => void
 }) {
   const router = useRouter(),
-    [title, setTitle] = useState(r.title),
+    [title, setTitle] = useState(r.content.assessment ? `${r.title} · ${r.version.id.slice(0, 8)}` : r.title),
     [due, setDue] = useState(
       new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 16)
     ),
-    [attempts, setAttempts] = useState('2'),
+    exam = r.content.assessment?.kind === 'exam',
+    [release, setRelease] = useState(exam ? 'after_due' : 'after_effective'),
+    [attempts, setAttempts] = useState(exam ? '1' : '2'),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   async function submit(e: React.FormEvent) {
@@ -1768,7 +1948,7 @@ function BindingForm({
         criteria = questions.map((q: D) => ({
           criterion_id: q.item_id,
           item_id: q.item_id,
-          description: '按题目答案与要求评分',
+          description: q.rubric || '按题目答案与要求评分',
           maximum_score: q.maximum_score,
           knowledge_point_ids: q.knowledge_point_ids || [],
         }))
@@ -1778,7 +1958,7 @@ function BindingForm({
         body: {
           assignment_id: null,
           title,
-          description: '请独立完成练习，提交后查看反馈。',
+          description: exam ? '请独立完成试卷，截止后查看答案。' : '请独立完成练习，提交后查看反馈。',
           resource_version_id: r.version.id,
           rubric_version_id: null,
           new_rubric: {
@@ -1794,7 +1974,7 @@ function BindingForm({
           opens_at: new Date().toISOString(),
           due_at: new Date(due).toISOString(),
           max_attempts: Number(attempts),
-          answer_release: 'after_effective',
+          answer_release: release,
           allow_review: true,
         },
       })
@@ -1809,7 +1989,7 @@ function BindingForm({
   return (
     <Panel padded>
       <form className="edu-form" onSubmit={submit}>
-        <h2>将此版本布置为作业</h2>
+        <h2>{r.content.assessment?.kind === 'exam' ? '将试卷布置为作业' : '将此版本布置为作业'}</h2>
         <p className="edu-small edu-muted">
           题目和评分规则将在布置时冻结。班级：
           {c.classes?.find((x: D) => x.id === p.usergroup_id)?.name ||
@@ -1839,12 +2019,24 @@ function BindingForm({
               min={1}
               max={10}
               className={INPUT}
+              disabled={exam}
               value={attempts}
               onChange={(e) => setAttempts(e.target.value)}
               required
             />
           </Field>
         </div>
+        <Field label="答案开放时间">
+          <select className={INPUT} value={release} onChange={(e) => setRelease(e.target.value)} disabled={exam}>
+            <option value="after_due">截止后</option>
+            {!exam && <>
+              <option value="after_effective">成绩生效后</option>
+              <option value="after_submit">提交后</option>
+              <option value="never">不开放</option>
+            </>}
+          </select>
+        </Field>
+        {release === 'after_submit' && <Notice>首次提交后即可查看答案，可能影响后续尝试。</Notice>}
         {error && <Notice error>{error}</Notice>}
         <div>
           <Button type="submit" variant="primary" loading={busy}>
@@ -1948,7 +2140,8 @@ function Binding({
           {role === 'student' ? (
             <>
               <Panel padded className="edu-stack">
-                <h2>完成这次练习</h2>
+                <h2>完成本次作业</h2>
+                {d.duration_minutes > 0 && <Notice>每次限时 {d.duration_minutes} 分钟，开始后持续计时。请在限时和作业截止时间内正式提交。</Notice>}
                 <p>每次提交都会保留记录。请先保存草稿，再确认提交。</p>
                 <div>
                   <Button
@@ -1980,6 +2173,16 @@ function Binding({
                 </Panel>
               )}
               <Questions content={d.question_content || { questions: [] }} />
+              {!!d.answer_key?.answers?.length && (
+                <Panel padded className="edu-stack">
+                  <h3>参考答案与解析</h3>
+                  {d.answer_key.answers.map((a: D, i: number) => (
+                    <p key={a.item_id} className="edu-content">
+                      第 {i + 1} 题 · {String(a.value ?? a.answer)} {a.rationale || a.explanation}
+                    </p>
+                  ))}
+                </Panel>
+              )}
             </>
           ) : (
             <>
@@ -2056,6 +2259,25 @@ function Binding({
     </AsyncContent>
   )
 }
+function useCountdown(expiresAt?: string) {
+  const [now, setNow] = useState(Date.now)
+  const deadline = Date.parse(expiresAt || '')
+  const remaining = Math.max(0, Math.ceil((deadline - now) / 1000))
+  const running = remaining > 0
+  useEffect(() => {
+    if (!expiresAt) return
+    setNow(Date.now())
+    if (!running) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [expiresAt, running])
+  return {
+    expired: remaining === 0,
+    label: running ? `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}` : '',
+    isLate: () => Date.now() >= deadline,
+  }
+}
+
 function Attempt({ id, notify }: { id: string; notify: (s: string) => void }) {
   const router = useRouter(),
     state = useRemote('/attempts/' + id),
@@ -2064,6 +2286,7 @@ function Attempt({ id, notify }: { id: string; notify: (s: string) => void }) {
     [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
     [confirm, setConfirm] = useState(false)
+  const clock = useCountdown(state.data?.expires_at)
   useEffect(() => {
     if (state.data) {
       setAnswers(state.data.draft?.answers || [])
@@ -2079,6 +2302,7 @@ function Attempt({ id, notify }: { id: string; notify: (s: string) => void }) {
     return () => window.removeEventListener('beforeunload', f)
   }, [dirty])
   async function save() {
+    if (clock.isLate()) return
     const d = state.data!
     setBusy('save')
     setError('')
@@ -2101,6 +2325,7 @@ function Attempt({ id, notify }: { id: string; notify: (s: string) => void }) {
     }
   }
   async function submit() {
+    if (clock.isLate()) return
     setBusy('submit')
     setError('')
     try {
@@ -2138,8 +2363,17 @@ function Attempt({ id, notify }: { id: string; notify: (s: string) => void }) {
             </Link>
           }
         >
-          <div className="edu-inline">
+          <div className="edu-inline sticky top-2 z-10 bg-lh-surface p-3 rounded-lh-control">
             <Tag value={d.status} />
+            {d.status === 'draft' && clock.label && (
+              <strong role="timer" className="tabular-nums">剩余 {clock.label}</strong>
+            )}
+            {clock.expired && d.status === 'draft' && <strong role="alert">已到作答截止时间，无法继续保存或提交。</strong>}
+            {d.question_content?.assessment && (
+              <span className="edu-small" aria-live="polite">
+                已答 {answers.filter((a) => String(a.value ?? '').trim()).length} / {d.question_content.questions.length} 题
+              </span>
+            )}
             <StatusPill status={dirty ? 'warning' : 'neutral'}>
               {dirty ? '有未保存内容' : '已保存'}
             </StatusPill>
@@ -2148,8 +2382,9 @@ function Attempt({ id, notify }: { id: string; notify: (s: string) => void }) {
           <Questions
             content={d.question_content}
             answers={answers}
-            readOnly={d.status !== 'draft'}
+            readOnly={clock.expired || d.status !== 'draft'}
             onChange={(item_id, value) => {
+              if (clock.isLate() || busy) return
               setAnswers((a) => [
                 ...a.filter((x) => x.item_id !== item_id),
                 { item_id, value },
@@ -2158,7 +2393,7 @@ function Attempt({ id, notify }: { id: string; notify: (s: string) => void }) {
               setConfirm(false)
             }}
           />
-          {d.status === 'draft' && (
+          {!clock.expired && d.status === 'draft' && (
             <Panel padded className="edu-stack">
               <div className="edu-inline">
                 <Button
@@ -2217,6 +2452,7 @@ function Submission({
   notify: (s: string) => void
 }) {
   const state = useRemote('/submissions/' + id),
+    [notes, setNotes] = useState<Record<string, Record<string, string>>>({}),
     [itemScores, setItemScores] = useState<Record<string, string>>({}),
     [feedback, setFeedback] = useState(''),
     [reason, setReason] = useState(''),
@@ -2249,7 +2485,8 @@ function Submission({
               (question: D) => ({
                 item_id: question.item_id,
                 score: Number(itemScores[question.item_id] || 0),
-                feedback,
+                ...notes[question.item_id],
+                feedback: notes[question.item_id]?.feedback || feedback,
               })
             ),
             feedback,
@@ -2380,6 +2617,37 @@ function Submission({
                   </p>
                 )}
               </Panel>
+              {role === 'teacher' && d.teacher_evidence && (
+                <Panel padded className="edu-stack">
+                  <h3>第 {d.teacher_evidence.attempt_no} 次作答 · {date(d.teacher_evidence.submitted_at)} 提交</h3>
+                  {d.teacher_evidence.items.map((item: D, i: number) => (
+                    <p key={item.item_id} className="edu-small">
+                      第 {i + 1} 题 · {item.selected == null ? '未作答' : item.correct === undefined ? '主观题' : item.correct ? '正确' : '错误'}
+                      {item.wrong_option && ` · 误选 ${item.wrong_option}`}
+                    </p>
+                  ))}
+                  {d.candidate_evaluations?.filter((ev: D) => ev.source === 'teacher').map((ev: D) => (
+                    <details key={ev.id}>
+                      <summary className="cursor-pointer">{date(ev.created_at)} · 教师逐题记录</summary>
+                      {ev.item_scores?.map((row: D, i: number) => (
+                        <p key={row.item_id} className="edu-content">
+                          第 {i + 1} 题 · {row.score} 分 · {row.feedback}
+                          {row.misconception && ` · 概念误区 ${row.misconception}`}
+                          {row.missing_points && ` · 遗漏要点 ${row.missing_points}`}
+                          {row.logic_issue && ` · 逻辑问题 ${row.logic_issue}`}
+                          {row.boundary_issue && ` · 边界问题 ${row.boundary_issue}`}
+                        </p>
+                      ))}
+                    </details>
+                  ))}
+                  <details>
+                    <summary className="cursor-pointer">草稿保存记录（{d.teacher_evidence.edits.length}）</summary>
+                    {d.teacher_evidence.edits.map((edit: D) => (
+                      <p key={edit.revision}>第 {edit.revision} 版 · {date(edit.at)} · 变更题目 {Array.isArray(edit.changed_items) ? edit.changed_items.join('、') : edit.changed_items}</p>
+                    ))}
+                  </details>
+                </Panel>
+              )}
               <Questions
                 content={d.question_content || { questions: [] }}
                 answers={d.answer_snapshot.answers}
@@ -2453,8 +2721,8 @@ function Submission({
                     <h2>教师评分</h2>
                     {(d.question_content?.questions || []).map(
                       (question: D, index: number) => (
+                        <fieldset className="edu-stack min-w-0" key={question.item_id}>
                         <Field
-                          key={question.item_id}
                           label={`第 ${index + 1} 题得分（满分 ${question.maximum_score}）`}
                         >
                           <input
@@ -2473,6 +2741,23 @@ function Submission({
                             required
                           />
                         </Field>
+                        {question.rubric && <p className="edu-small">{question.rubric}</p>}
+                        {d.teacher_evidence?.items?.map((item: D) => item.item_id === question.item_id && item.wrong_option
+                          ? <p key={item.item_id}>误选项 · {item.wrong_option}</p> : null)}
+                        {[
+                          ['feedback', '单题反馈'],
+                          ...(question.type === 'boolean' ? [['misconception', '概念误区']]
+                            : question.type === 'short_answer' ? [['missing_points', '遗漏要点']]
+                            : question.type === 'code_text' ? [['logic_issue', '逻辑问题'], ['boundary_issue', '边界问题']] : []),
+                        ].map(([field, caption]) => (
+                          <Field key={field} label={caption + '（选填）'}>
+                            <input className={INPUT} maxLength={2000} value={notes[question.item_id]?.[field] || ''}
+                              onChange={(e) => setNotes({ ...notes, [question.item_id]: {
+                                ...notes[question.item_id], [field]: e.target.value,
+                              } })} />
+                          </Field>
+                        ))}
+                        </fieldset>
                       )
                     )}
                     <p className="edu-small">
@@ -3328,7 +3613,65 @@ const reviewDimensions: Record<string, string> = {
   combination: '多知识点组合',
 }
 
+function ItemProgress({ task, onRetry }: { task: D; onRetry: (next: D) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function retry(e: React.FormEvent<HTMLFormElement>, number: number) {
+    e.preventDefault()
+    const data = new FormData(e.currentTarget)
+    if (!data.has('confirm_paid') || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const next = await api(`/tasks/${task.id}/retry-item`, {
+        method: 'POST',
+        etag: task.etag,
+        body: { number, confirm_paid: true, budget_limit: Number(data.get('budget_limit')) },
+      })
+      onRetry(next)
+    } catch (err) {
+      setBusy(false)
+      setError((err as Error).message)
+    }
+  }
+  const rows: D[] = task.item_progress
+  return (
+    <div className="edu-stack">
+      <h3>逐题进度 · 已完成 {rows.filter((r) => r.status === 'succeeded').length} / {rows.length}</h3>
+      {error && <Notice error>{error}</Notice>}
+      {rows.map((row) => (
+        <div key={row.number} className="border-b border-lh-border pb-3">
+          <div className="edu-inline justify-between">
+            <span>第 {row.number} 题 · {questionTypes[row.type]} · {levels[row.difficulty]}</span>
+            {row.status === 'unknown' ? <StatusPill status="warning">结果未知</StatusPill> : <Tag value={row.status} />}
+          </div>
+          {row.error && <p className="edu-small edu-content">{row.error}</p>}
+          {task.can_retry && row.status === 'failed' && (
+            <form className="edu-stack mt-3" onSubmit={(e) => retry(e, row.number)}
+              onChange={(e) => {
+                if (e.target.name === 'budget_limit') {
+                  const box = e.currentTarget.elements.namedItem('confirm_paid') as HTMLInputElement
+                  box.checked = false
+                }
+              }}>
+              <Field label="本题重试审批额度">
+                <input className={INPUT} type="number" min="0.000001" step="any" required name="budget_limit" />
+              </Field>
+              <label className="edu-inline">
+                <input type="checkbox" name="confirm_paid" required />
+                我确认重新发送本题资料给模型，最多请求 {task.max_calls_per_item} 次，供应商可能计费。
+              </label>
+              <AIButton type="submit" disabled={busy}>重试第 {row.number} 题</AIButton>
+            </form>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function Task({ id }: { id: string }) {
+  const router = useRouter()
   const state = useRemote('/tasks/' + id),
     course = useRemote(
       state.data?.course_id ? '/courses/' + state.data.course_id : null
@@ -3339,8 +3682,15 @@ function Task({ id }: { id: string }) {
     state.data?.operation === 'generate' &&
     state.data?.output_kind === 'resource_candidate' &&
     state.data?.run_mode === 'execute'
-  const showPreview = isModelGeneration && state.data?.status === 'running'
-  const showRejection = isModelGeneration && state.data?.error_code === 'GENERATION_REJECTED'
+  const itemwise = !!state.data?.item_progress?.length
+  const polling = itemwise && ['pending', 'running', 'queued'].includes(state.data?.status)
+  useEffect(() => {
+    if (!polling || state.loading || state.error) return
+    const timer = window.setTimeout(state.reload, 1800)
+    return () => window.clearTimeout(timer)
+  }, [polling, state.loading, state.reload, state.error])
+  const showPreview = !itemwise && isModelGeneration && state.data?.status === 'running'
+  const showRejection = !itemwise && isModelGeneration && state.data?.error_code === 'GENERATION_REJECTED'
   const preview = live?.id === id ? live.preview : null
   const feedback = live?.id === id ? live.feedback : null
   const disconnected = live?.id === id && live.disconnected
@@ -3400,6 +3750,8 @@ function Task({ id }: { id: string }) {
             {d.error_code && (
               <Notice error>{showRejection ? '题稿未通过模型审核，未创建可发布的练习。' : d.error_code}</Notice>
             )}
+            {itemwise && <ItemProgress key={d.id} task={d} onRetry={(next) =>
+              router.push(pathFor('teacher', `/tasks/${next.id}`))} />}
             {showRejection && feedback?.length ? (
               <Panel padded className="edu-stack">
                 <h2>审核指出的问题</h2>

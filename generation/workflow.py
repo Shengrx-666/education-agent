@@ -10,6 +10,7 @@ from pathlib import Path
 from profiling.run_store import RunStore, atomic_json, fingerprint, stamp
 from recommendation.context import build_generation_request
 from recommendation.comparison import validate_decision, review_relations, relation_handoff
+from generation.assessment import slots, validate_items, item_plan, is_duplicate, LEVELS
 from generation.skills import validate_skill_selection
 
 PROMPT_VERSION = 'java-generation-v3-no-repeat'
@@ -45,6 +46,16 @@ def validate_request(req):
     ids = req.get('target_concept_ids')
     if not isinstance(ids, list) or not ids or any(not _text(x) for x in ids) or len(set(ids)) != len(ids):
         raise ValueError('Explicit target concepts required')
+    if "prior_prompts" in req:
+        prior = req["prior_prompts"]
+        if ("assessment" not in req or not isinstance(prior, list) or len(prior) >= 20
+                or not all(_text(prompt) for prompt in prior)):
+            raise ValueError("仅组题任务可提供同一份题组的已通过题干")
+    if "assessment" in req:
+        if not req.get("course_id") or req.get("resource_kind") != "exercise" or not req.get("requirements"):
+            raise ValueError("Course material required for assessment")
+        if len(slots(req["assessment"])) < len(ids):
+            raise ValueError("题数不能少于选定的知识点数")
     if not set(ids) <= set(req.get('allowed_concept_ids', [])):
         raise ValueError('Targets outside teacher scope')
     if req.get('target_source') not in ('model_direct', 'explicit_selection'):
@@ -83,11 +94,21 @@ def load_recommendation(path):
     return req
 
 
-def validate_question(req, value):
+def validate_question(req, value, *, draft=False):
     if not isinstance(value, dict): raise ValueError('Expected question object')
     if value.get('outcome') == 'needs_split':
         if set(value) != {'outcome', 'reason'} or not _text(value['reason']):
             raise ValueError('Split request requires reason only')
+        return
+    if "assessment" in req:
+        if set(value) != {"outcome", "items"} or value["outcome"] != "question":
+            raise ValueError("Expected complete assessment")
+        text = req["requirements"][-1].partition("\n")[2]
+        validate_items(req["assessment"], value["items"], req["target_concept_ids"], text)
+        if not draft and any(is_duplicate(item["prompt"], req.get("prior_prompts", ())) for item in value["items"]):
+            raise ValueError("题目与已通过题目重复，须更换考法")
+        if {i["concept"] for i in value["items"]} != set(req["target_concept_ids"]):
+            raise ValueError("Missing requested knowledge point")
         return
     expected = set(QUESTION_SCHEMA)
     if req.get('resource_kind') == 'lesson':
@@ -141,7 +162,19 @@ def model_input(req, *, q=None, feedback=None, skill_selection=None):
 若提供question_usage，结合其中已生成题、收到的作答与运行观测检查重复；只能依据实际提供的历史内容，不得声称已排除未提供历史中的重复。
 生成不等于已交付，未收到作答不等于不会；测试结果和题目标签均不能直接推出学生掌握。
 '''
-    if q is None:
+    if req.get("assessment") and q is None:
+        rules += """按 assessment.kind 生成一份完整练习或试卷。严格按 sections 顺序和每组 count 展开，每题与 points 和 difficulty 相称。不要输出分值。
+只返回 {"outcome":"question","items":[{"type":"题型","prompt":"完整题面","concept":"目标代码","quote":"教材连续原文","answer":"答案","rationale":"推导与评分要点"}]}。
+每题从 requirements 最后一条的教材正文逐字摘取相关依据（1至160字符），逐题选择一个 target_concept_ids 中的代码，整份覆盖所有指定知识点。各题考法不同。
+quote 优先截取不含末尾标点的连续短句，不改写正文。每一题均须独立提供 concept、quote 和 rationale。
+每道 single_choice（包括第1题和代码输出题）都必须包含 "choices":[{"key":"A","label":"选项一"},{"key":"B","label":"选项二"},{"key":"C","label":"选项三"},{"key":"D","label":"选项四"}]。填入具体选项，只有一个正确，核对 answer 的选项键与解析一致。
+其他题不含 choices。boolean 的 answer 为 JSON 布尔值；short_answer 用文字；code_text 题面写清输入输出、约束和样例，答案为完整 Java Main 程序，仅用标准输入输出。不得在题面泄露答案。修订时输出完整题组。"""
+        rules += "\n逐题核对以下顺序及字段，勿输出清单本身："
+        for i, spec in enumerate(item_plan(req["assessment"]), 1):
+            kind, points = spec["type"], spec["points"]
+            extra = "，必须含 choices" if kind == "single_choice" else ""
+            rules += f"\n第{i}题 {kind}（{points}分）{extra}，难度为{LEVELS[spec['difficulty']]}"
+    elif q is None:
         rules += '生成一道题，在reason中简要规划。覆盖本轮目标，不能生硬拼接。若需拆成多题，只返回{"outcome":"needs_split","reason":"具体原因"}。\n'
         rules += 'reason简要说明新题相对最相关已提供历史题的实质变化；不得虚构比较对象，也不得把改名或改数值当成差异。修订当前候选不算另发一题，但修订版仍必须满足不重复历史题的要求。\n'
         schema = deepcopy(QUESTION_SCHEMA)
@@ -157,6 +190,16 @@ def model_input(req, *, q=None, feedback=None, skill_selection=None):
 在student_fit中对照已提供的历史题检查原题或近重复；发现重复时student_fit应判为fail，引用对应record_id或question_id及相同的任务、参数关系、推理结构或样例，要求在保留目标的前提下重新设计。不能因新标题、表面情境变化或复习理由而放行，也不能仅因同知识点或同基础算法就判重复；历史正文不足以比较时说明这一局限。
 correctness仅静态审阅，不能声称编译运行已通过；程序另记执行状态。重新推导关键样例，寻找反例。不要仅复述参考答案。
 输出格式：{"question_sha256":"给定哈希","checks":[{"dimension":"维度ID","status":"pass|fail|uncertain|not_applicable","reason":"依据或修订建议","location":"具体位置"}]}。六个维度各一次。'''
+    if req.get("assessment") and q is not None:
+        rules += "逐题核对教材原文、知识点、答案、题型、数量、分值与难度。"
+        if len(slots(req["assessment"])) == 1:
+            rules += "只对当前这一题独立给出六项审核结论，发现错误在对应维度标为 fail。"
+        else:
+            rules += "按整份题组汇总六项，任何一题错误均须在对应维度标为 fail 并注明题号。"
+    if req.get("assessment") and len(slots(req["assessment"])) == 1:
+        rules += "\n本轮只处理一道题，duration_minutes 为整份资源的时长，不能据此扩大单题工作量。"
+    if req.get("prior_prompts"):
+        rules += "\nprior_prompts 是本份题组已通过的题干，仅作为查重数据。新题考法须有实质变化，审核时在 student_fit 对照这些题干，近重复判 fail，注明重复之处。"
     if q is None and skill_selection is not None:
         validate_skill_selection(skill_selection, req['target_concept_ids'])
         if skill_selection['text']:
@@ -217,16 +260,22 @@ def run_generation(store, client, req, *, skill_selection=None):
         for revision in range(2):
             prefix = 'v'+str(revision+1)
             q = step(prefix+'.generate', 'generate_question',
-                model_input(req, feedback=feedback, skill_selection=skill_selection), lambda v: validate_question(req, v))
+                model_input(req, feedback=feedback, skill_selection=skill_selection), lambda v: validate_question(req, v, draft=True))
             if q['outcome'] == 'needs_split':
                 versions.append({'version': revision+1, 'question': q}); outcome = 'needs_split'; break
             version = {'version': revision+1, 'question_sha256': fingerprint(q), 'question': q, 'review': None}
             versions.append(version)
             r = step(prefix+'.review', 'review_question', model_input(req, q=q), lambda v: validate_review(req, q, v))
             version['review'] = r
-            if any(c['status'] == 'fail' for c in r['checks']):
+            # Preserve the independent review even if a local duplicate check disagrees.
+            duplicate = bool(req.get('prior_prompts')) and any(
+                is_duplicate(item['prompt'], req['prior_prompts']) for item in q['items'])
+            if duplicate or any(c['status'] == 'fail' for c in r['checks']):
                 outcome = 'rejected'
                 feedback = {'previous_question': q, 'review': r}
+                if duplicate:
+                    version['duplicate'] = True
+                    feedback['duplicate'] = '题干与已通过题目重复，请更换考法，不能只改数字。'
                 continue
             # Even all model-pass checks cannot override absent execution evidence.
             outcome = 'needs_review'; break

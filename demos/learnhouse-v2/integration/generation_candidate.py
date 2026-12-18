@@ -31,7 +31,7 @@ class Candidate:
 
 
 def build_real_snapshot(*, student_id, targets, requirement, source_text, source_id, source_hash, source_kind,
-                        course_id=None, resource_kind="exercise", difficulty_label=None):
+                        course_id=None, resource_kind="exercise", difficulty_label=None, assessment=None, prior_prompts=()):
     catalog = json.loads((REPOSITORY / "config" / "java-basics.json").read_text(encoding="utf-8"))
     if not targets or not set(targets).issubset(catalog["concepts"]):
         raise CandidateError("UNKNOWN_RESEARCH_CONCEPT")
@@ -41,7 +41,7 @@ def build_real_snapshot(*, student_id, targets, requirement, source_text, source
     catalog.update(prerequisites=[], associations=[], relation_sources={})
     return Snapshot(
         student_id, catalog, tuple(targets), source_kind, tuple(targets),
-        course_id=course_id, resource_kind=resource_kind,
+        course_id=course_id, resource_kind=resource_kind, assessment=assessment, prior_prompts=tuple(prior_prompts),
         requirements=(requirement, *((f"教学难度：{difficulty_label}",) if difficulty_label else ()), f"课程资料（版本 {source_id}，哈希 {source_hash}）：\n{source_text}"),
     )
 
@@ -172,20 +172,84 @@ def run_fixture_candidate(storage, active, *, actor_id, course_id, student_id, j
         raise CandidateError(error.code) from error
 
 
-def _candidate(report, artifact_hash, targets, source_id, source_hash, provenance, resource_kind="exercise"):
+def _candidate(report, artifact_hash, targets, source_id, source_hash, provenance, resource_kind="exercise", snapshot=None):
     _, validate_question, validate_review, _, _, fingerprint, _, _ = _workflow()
     request = {"target_concept_ids": list(targets), "resource_kind": resource_kind}
+    if snapshot and snapshot.assessment:
+        request.update(assessment=snapshot.assessment, requirements=snapshot.requirements,
+                       prior_prompts=list(snapshot.prior_prompts))
     versions = []
     for version in report["versions"]:
         question, review = version["question"], version["review"]
-        validate_question(request, question)
+        validate_question(request, question, draft=version is not report["versions"][-1])
         validate_review(request, question, review)
         if version["version"] != len(versions) + 1 or version["question_sha256"] != fingerprint(question):
             raise CandidateError("ARTIFACT_MISMATCH")
-        versions.append(_project(question, review, version["question_sha256"], targets, source_id, source_hash, provenance))
+        if snapshot and snapshot.assessment:
+            from generation.assessment import project
+            content, restricted = project(snapshot.assessment, question["items"], targets,
+                                          snapshot.requirements[-1].partition("\n")[2], source_id, source_hash)
+            restricted["grading_notes"] = "模型六维审核\n" + "\n".join(
+                f"{c['dimension']} · {c['status']} · {c['location']} · {c['reason']}" for c in review["checks"])
+            versions.append(CandidateVersion(content, restricted, version["question_sha256"], review))
+        else:
+            versions.append(_project(question, review, version["question_sha256"], targets, source_id, source_hash, provenance))
     if not 1 <= len(versions) <= 2 or any(check["status"] == "fail" for check in versions[-1].review["checks"]):
         raise CandidateError("CANDIDATE_UNAVAILABLE")
     return Candidate(tuple(versions), artifact_hash, provenance)
+
+
+def assemble_assessment(plan, versions: list[CandidateVersion], targets: dict) -> Candidate:
+    """Bind accepted, independent item reviews to one ordered teacher draft."""
+    _, _, _, dimensions, _, fingerprint, _, _ = _workflow()
+    from generation.assessment import is_duplicate, item_plan, package, single_plan
+
+    specs = item_plan(plan)
+    if len(specs) != len(versions):
+        raise CandidateError("INCOMPLETE_ASSESSMENT")
+    questions, answers, reviews, notes = [], [], [], []
+    source = versions[0].content["source_refs"][0]
+    for index, (version, spec) in enumerate(zip(versions, specs)):
+        content = version.content
+        if (content.get("assessment") != single_plan(plan, index)
+                or content["source_refs"] != [source]
+                or len(content["questions"]) != 1 or len(version.restricted["answers"]) != 1):
+            raise CandidateError("ARTIFACT_MISMATCH")
+        question = content["questions"][0]
+        answer = version.restricted["answers"][0]
+        if (question["item_id"] != answer["item_id"] or question["type"] != spec["type"]
+                or question["maximum_score"] != spec["points"]
+                or question.get("difficulty", spec["difficulty"]) != spec["difficulty"]
+                or len(question["knowledge_point_ids"]) != 1
+                or question["knowledge_point_ids"][0] not in targets.values()
+                or version.review["question_sha256"] != version.question_hash):
+            raise CandidateError("ARTIFACT_MISMATCH")
+        if is_duplicate(question["prompt"], [q["prompt"] for q in questions]):
+            raise CandidateError("DUPLICATE_QUESTION")
+        checks = version.review["checks"]
+        if (len(checks) != len(dimensions) or {c["dimension"] for c in checks} != set(dimensions)
+                or any(c["status"] not in ("pass", "uncertain", "not_applicable") for c in checks)):
+            raise CandidateError("CANDIDATE_UNAVAILABLE")
+        key = f"q{index + 1}"
+        questions.append(dict(question, item_id=key))
+        answers.append(dict(answer, item_id=key))
+        reviews.append(dict(item_id=key, **version.review))
+        notes.append(f"第 {index + 1} 题 · " + version.restricted["grading_notes"])
+    content, restricted = package(plan, questions, answers, source["resource_version_id"], source["content_hash"])
+    if set(content["knowledge_point_ids"]) != set(targets.values()):
+        raise CandidateError("INCOMPLETE_ASSESSMENT")
+    restricted["grading_notes"] = "\n\n".join(notes)
+    digest = fingerprint(dict(plan=plan, items=[v.question_hash for v in versions]))
+    summary = []
+    for dimension in dimensions:
+        rows = [next(c for c in review["checks"] if c["dimension"] == dimension) for review in reviews]
+        states = {row["status"] for row in rows}
+        status = "uncertain" if "uncertain" in states else "pass" if "pass" in states else "not_applicable"
+        summary.append(dict(dimension=dimension, status=status, location="逐题审核",
+                            reason="\n".join(f"第{i}题 {row['reason']}" for i, row in enumerate(rows, 1))))
+    review = dict(question_sha256=digest, checks=summary, item_reviews=reviews)
+    merged = CandidateVersion(content, restricted, digest, review)
+    return Candidate((merged,), fingerprint(dict(content=content, restricted=restricted, review=review)), "real")
 
 
 def run_real_candidate(storage, active, *, actor_id, course_id, job_id, snapshot,
@@ -202,11 +266,13 @@ def run_real_candidate(storage, active, *, actor_id, course_id, job_id, snapshot
                                   stream_generation=True)
         result = adapter.run("generate", principal, snapshot, job, mode="execute",
                              max_calls=max_calls, authorization=authorization)
+        if result.status == "unknown":
+            raise CandidateError("JOB_OUTCOME_UNKNOWN")
         if result.status != "needs_review" or result.model_connection != "response_received":
             raise CandidateError(result.error_code or "GENERATION_" + result.status.upper())
         artifact, = result.artifact_refs
         report = adapter.read_generation(principal, snapshot, job, artifact)
-        return _candidate(report, artifact.sha256, targets, source_id, source_hash, "real", snapshot.resource_kind)
+        return _candidate(report, artifact.sha256, targets, source_id, source_hash, "real", snapshot.resource_kind, snapshot)
     except AdapterError as error:
         raise CandidateError(error.code) from error
     except (OSError, TypeError, KeyError, ValueError) as error:

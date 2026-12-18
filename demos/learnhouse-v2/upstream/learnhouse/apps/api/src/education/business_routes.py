@@ -93,6 +93,56 @@ def objective_keys_valid(questions,keys,require_all=True):
     return True
 
 
+def assessment_matches(content, restricted, manifest):
+    plan = content.get('assessment')
+    if not plan or plan != manifest.get('assessment'):
+        return False
+    questions = content['questions']
+    answers = restricted.get('answers', [])
+    return (len(answers) == len(questions)
+            and {a['item_id'] for a in answers} == {q['item_id'] for q in questions}
+            and all(str(a['value']).strip() and a['rationale'].strip() for a in answers)
+            and [(q['type'],q['maximum_score']) for q in questions] == assessment_modules()[0].slots(plan)
+            and ('distribution' not in plan or all(
+                q.get('difficulty') == slot['difficulty'] and str(q.get('rubric') or '').strip()
+                for q,slot in zip(questions,assessment_modules()[0].item_plan(plan))))
+            and all(q.get('source_locator') and q['knowledge_point_ids'] for q in questions))
+
+
+def assessment_modules():
+    demo = Path(__file__).resolve().parents[6]
+    for root in (demo.parents[1], demo / 'integration'):
+        if str(root) not in sys.path:
+            sys.path.append(str(root))
+    from generation import assessment
+    from assessment_templates import build_templates
+    return assessment, build_templates
+
+
+async def offline_assessment(db, actor, source, ids, plan, saved=False, instructions=None):
+    assessment, build_templates = assessment_modules()
+    targets = {}
+    for item in ids:
+        row = b.must(await b.one(db, """SELECT code FROM ea.knowledge_point
+            WHERE id=:id AND course_id=:course AND org_id=:org""",
+            id=item, course=source['course_id'], org=actor.org_id))
+        targets[row['code']] = item
+    if len(targets) != len(ids):
+        fail('INVALID_KNOWLEDGE_POINTS',422,'请选择知识点的单一版本')
+    text = source['content'].get('body_text', '')
+    try:
+        if saved:
+            from saved_assessment import build_saved
+            return build_saved(plan, targets, text, str(source['id']), source['content_hash'], saved)
+        items = build_templates(plan, targets, text)
+        content, restricted = assessment.project(plan, items, targets, text, str(source['id']), source['content_hash'])
+        if instructions:
+            content['body_text'] += '\n教师说明：' + instructions
+        return content, restricted
+    except ValueError as exc:
+        fail('INVALID_ASSESSMENT',422,str(exc))
+
+
 async def deterministic_checks(db,actor,v):
     content=v['content'];qs=content.get('questions',[])
     restricted=v['restricted_content'] or {'answers':[],'grading_notes':''}
@@ -116,7 +166,14 @@ async def deterministic_checks(db,actor,v):
         if not source:scope=False;source_ready=False
         elif source['processing_state']!='ready':source_ready=False
     truth=True
-    if v['generation_mode']=='rule_template':
+    if content.get('assessment'):
+        truth = assessment_matches(content, restricted, v.get('source_manifest') or {})
+        if truth and v['generation_mode']=='rule_template' and source_ready:
+            material = await b.resource_version(db, actor, v['source_version_id'], 'content.read')
+            truth = (content, restricted) == await offline_assessment(
+                db, actor, material, ids, content['assessment'], v['source_manifest'].get('saved_assessment'),
+                v['source_manifest'].get('instructions'))
+    elif v['generation_mode']=='rule_template':
         expected=[('q1','已知 int a = 7, b = 3，表达式 a > b && b > 0 的值是否为 true？',(7>3 and 3>0)),('q2','已知 boolean enabled = false，表达式 !enabled || (5 < 2) 的值是否为 true？',((not False) or (5<2)))]
         truth=len(qs)==len(expected) and all(q['item_id']==item and q['prompt']==prompt and q['type']=='boolean' and keys.get(item) is value for q,(item,prompt,value) in zip(qs,expected))
     return {'schema':schema,'source_ready':source_ready,'scope':scope,'answer_consistency':objective_keys_valid(qs,keys),'rubric_bounds':all(q['maximum_score']>0 for q in qs),'boolean_truth_table':truth,'content_present':bool(content.get('body_text') or qs),'unique_question_ids':len({q['item_id'] for q in qs})==len(qs),'no_execution':True}
@@ -199,6 +256,15 @@ async def new_version(resource_id:UUID,request:Request,actor=Depends(require_act
         current=b.must(await b.one(db,'SELECT * FROM ea.resource_version WHERE resource_id=:id ORDER BY version DESC LIMIT 1',id=resource_id))
         b.matching(request,b.etag(current['version']))
         if data['expected_version']!=current['version']:fail('VERSION_CONFLICT',409)
+        if current['content'].get('assessment') or data['content'].get('assessment'):
+            original, edited = current['content'], data['content']
+            if (not assessment_matches(edited, data['restricted_content'], current['source_manifest'])
+                    or original['source_refs'] != edited['source_refs']
+                    or original['knowledge_point_ids'] != edited['knowledge_point_ids']
+                    or any(old.get(k) != new_q.get(k)
+                           for old,new_q in zip(original['questions'], edited['questions'])
+                           for k in ('item_id','knowledge_point_ids','source_locator','choices'))):
+                fail('INVALID_ASSESSMENT',422,'修改题型、题数、分值、选项或教材绑定时请重新组题')
         new=str(uuid4())
         await b.execute(db,"INSERT INTO ea.resource_version(id,org_id,course_id,resource_id,version,previous_version_id,source_version_id,policy_version_id,content,restricted_content,content_hash,processing_state,generation_mode,provenance,source_manifest,forced_review,created_by) VALUES(:id,:org,:course,:resource,:version,:previous,:source,:policy,CAST(:content AS jsonb),CAST(:restricted AS jsonb),:hash,'ready','teacher',:provenance,CAST(:manifest AS jsonb),true,:actor)",id=new,org=actor.org_id,course=course,resource=resource_id,version=current['version']+1,previous=current['id'],source=current['source_version_id'],policy=data['policy_version_id'],content=b.canonical(data['content']),restricted=b.canonical(data['restricted_content']),hash=b.digest({'content':data['content'],'restricted_content':data['restricted_content']}),provenance=current['provenance'],manifest=b.canonical(current['source_manifest']),actor=actor.principal_id)
         return {'resource_id':str(resource_id),'resource_version_id':new,'task_id':None}
@@ -214,6 +280,24 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
     if v['processing_state']!='ready' or v['archived_at']:fail('SOURCE_NOT_READY',409,'只能使用已就绪且未归档的资料')
     selected=await policy(db,actor,course_id,data['policy_version_id']);rules=b.policy_rules(selected)
     await concepts(db,actor,course_id,data['knowledge_point_ids'])
+    plan = data.get('assessment')
+    if plan and plan.get('distribution') and data['mode']=='course_generator' and not data.get('itemwise'):
+        fail('INVALID_ASSESSMENT',422,'分配难度的模型组题需要逐题确认调用上限')
+    if data.get('itemwise') and (not plan or data['mode']!='course_generator' or data.get('run_mode')!='execute'):
+        fail('INVALID_ASSESSMENT',422,'逐题生成需要课程组题配置')
+    saved = data.get('saved_assessment')
+    if saved and (not plan or data['mode'] != 'rule_template'):
+        fail('INVALID_ASSESSMENT',422,'导入题稿须指定组题配置')
+    if plan:
+        if (v['kind'] not in ('source_text','lesson') or data.get('resource_kind','exercise') != 'exercise'
+                or data.get('run_mode','execute') != 'execute'
+                or data.get('difficulty',plan['difficulty']) != plan['difficulty']):
+            fail('INVALID_ASSESSMENT',422,'请选择教材或讲义，核对组题模式和难度')
+        try:
+            if len(assessment_modules()[0].slots(plan)) < len(data['knowledge_point_ids']):
+                raise ValueError('题数不能少于选定的知识点数')
+        except ValueError as exc:
+            fail('INVALID_ASSESSMENT',422,str(exc))
     engine = 'research_generator' if data['mode'] == 'course_generator' else data['mode']
     if data['mode'] == 'course_generator' and v['kind'] not in ('source_text', 'lesson'):
         fail('INVALID_SOURCE_TEXT',422,'请选择教材或课程讲义作为来源')
@@ -237,17 +321,26 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
     async def change():
         await current_policy(db,actor,course_id,data['policy_version_id'])
         b.matching(request,b.course_etag(c));task=str(uuid4());resource=str(uuid4());version=str(uuid4())
-        content={'title':'Java 布尔表达式判断练习','body_text':'固定 Java 布尔表达式规则模板；所选资料仅建立来源关联，未进行语义生成。请选择每个表达式的结果。','questions':[{'item_id':'q1','type':'boolean','prompt':'已知 int a = 7, b = 3，表达式 a > b && b > 0 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'},{'item_id':'q2','type':'boolean','prompt':'已知 boolean enabled = false，表达式 !enabled || (5 < 2) 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'}],'knowledge_point_ids':data['knowledge_point_ids'],'source_refs':[{'resource_version_id':str(v['id']),'locator':'课程资料','content_hash':v['content_hash']}]}
-        restricted={'answers':[{'item_id':'q1','value':True,'rationale':'两个比较均为 true，逻辑与为 true。'},{'item_id':'q2','value':True,'rationale':'!false 为 true，逻辑或的结果为 true。'}],'grading_notes':'仅对结构化布尔答案作确定性判分；不执行代码。'}
+        if plan:
+            instructions = data.get('requirement','').strip() if 'distribution' in plan and not saved else ''
+            content, restricted = await offline_assessment(db, actor, v, data['knowledge_point_ids'], plan, saved, instructions)
+            await content_valid(db, actor, course_id, content, restricted)
+        else:
+            content={'title':'Java 布尔表达式判断练习','body_text':'固定 Java 布尔表达式规则模板；所选资料仅建立来源关联，未进行语义生成。请选择每个表达式的结果。','questions':[{'item_id':'q1','type':'boolean','prompt':'已知 int a = 7, b = 3，表达式 a > b && b > 0 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'},{'item_id':'q2','type':'boolean','prompt':'已知 boolean enabled = false，表达式 !enabled || (5 < 2) 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'}],'knowledge_point_ids':data['knowledge_point_ids'],'source_refs':[{'resource_version_id':str(v['id']),'locator':'课程资料','content_hash':v['content_hash']}]}
+            restricted={'answers':[{'item_id':'q1','value':True,'rationale':'两个比较均为 true，逻辑与为 true。'},{'item_id':'q2','value':True,'rationale':'!false 为 true，逻辑或的结果为 true。'}],'grading_notes':'仅对结构化布尔答案作确定性判分；不执行代码。'}
         await b.execute(db,"INSERT INTO ea.task_run(id,org_id,course_id,requested_by,operation,idempotency_key,input_hash,input_refs,result_refs,status,attempt_count,max_attempts,completed_at) VALUES(:id,:org,:course,:actor,'generate',:key,:hash,CAST(:input AS jsonb),CAST(:refs AS jsonb),'succeeded',1,1,now())",id=task,org=actor.org_id,course=course_id,actor=actor.principal_id,key=request.headers['idempotency-key'],hash=b.digest(data),input=b.canonical({'mode':'rule_template','source_version_id':str(v['id']),'policy_version_id':data['policy_version_id']}),refs=b.canonical({'resource_id':resource,'resource_version_id':version}))
         await b.execute(db,"INSERT INTO ea.resource(id,org_id,course_id,kind,title,owner_id) VALUES(:id,:org,:course,'exercise',:title,:actor)",id=resource,org=actor.org_id,course=course_id,title=content['title'],actor=actor.principal_id)
-        await b.execute(db,"INSERT INTO ea.resource_version(id,org_id,course_id,resource_id,version,source_version_id,generation_task_id,policy_version_id,content,restricted_content,content_hash,processing_state,generation_mode,provenance,source_manifest,forced_review,created_by) VALUES(:id,:org,:course,:resource,1,:source,:task,:policy,CAST(:content AS jsonb),CAST(:restricted AS jsonb),:hash,'ready','rule_template','demo',CAST(:manifest AS jsonb),:forced,:actor)",id=version,org=actor.org_id,course=course_id,resource=resource,source=v['id'],task=task,policy=data['policy_version_id'],content=b.canonical(content),restricted=b.canonical(restricted),hash=b.digest({'content':content,'restricted_content':restricted}),manifest=b.canonical({'rule_template':'java-boolean-v1','model_called':False}),forced=rules['require_human_review'] or not rules['allow_rule_auto_publish'],actor=actor.principal_id)
+        await b.execute(db,"INSERT INTO ea.resource_version(id,org_id,course_id,resource_id,version,source_version_id,generation_task_id,policy_version_id,content,restricted_content,content_hash,processing_state,generation_mode,provenance,source_manifest,forced_review,created_by) VALUES(:id,:org,:course,:resource,1,:source,:task,:policy,CAST(:content AS jsonb),CAST(:restricted AS jsonb),:hash,'ready','rule_template','demo',CAST(:manifest AS jsonb),:forced,:actor)",id=version,org=actor.org_id,course=course_id,resource=resource,source=v['id'],task=task,policy=data['policy_version_id'],content=b.canonical(content),restricted=b.canonical(restricted),hash=b.digest({'content':content,'restricted_content':restricted}),manifest=b.canonical(
+            {'rule_template':'java-assessment-v1','model_called':False,'assessment':plan,
+             **({'instructions':instructions} if instructions else {}),
+             **({'saved_assessment':saved} if saved else {})}
+            if plan else {'rule_template':'java-boolean-v1','model_called':False}),forced=bool(plan) or rules['require_human_review'] or not rules['allow_rule_auto_publish'],actor=actor.principal_id)
         return {'task_id':task,'resource_id':resource,'resource_version_id':version}
     result=await b.write_once(db,actor,request,'generation.rule',data,course_id,change)
     return await read_task(UUID(result['task_id']),request,actor,db)
 
 
-async def generate_research(course_id, request, actor, db, data, course, source, env_file=None, background_tasks=None):
+async def generate_research(course_id, request, actor, db, data, course, source, env_file=None, background_tasks=None, retry=None):
     fixture = env_file is None
     if fixture and (data['budget_limit'] != 0 or data['max_attempts'] != 1 or data['max_calls'] != 4):
         fail('INVALID_FIXTURE_BUDGET',422,'合成联调固定为零费用、一次任务、四条固定响应')
@@ -263,16 +356,39 @@ async def generate_research(course_id, request, actor, db, data, course, source,
     course_scope = data.get('mode') == 'course_generator'
     student_id = None if course_scope else f"v2-{actor.org_id}-{data['target_student_id']}"
     resource_kind = data.get('resource_kind', 'exercise')
-    difficulty = data.get('difficulty', 'standard')
+    plan = data.get('assessment')
+    difficulty = data.get('difficulty', (plan or {}).get('difficulty','standard'))
     course_options = {'scope': 'course', 'resource_kind': resource_kind, 'difficulty': difficulty} if course_scope else {}
     difficulty_label = {'foundation': '基础', 'standard': '标准', 'challenge': '挑战'}[difficulty] if course_scope else None
+    if plan:
+        course_options['assessment'] = plan
     mode = data['run_mode']
     operation = 'generation.' + mode
+    work = []
+    if data.get('itemwise'):
+        from item_jobs import progress, retry_rows
+        work = progress(plan)
 
     async def prepare():
         nonlocal snapshot
         await current_policy(db,actor,course_id,data['policy_version_id'])
-        b.matching(request,b.course_etag(course))
+        if retry:
+            parent = b.must(await b.one(db, """SELECT * FROM ea.task_run
+                WHERE id=:id AND org_id=:org AND requested_by=:actor FOR UPDATE""",
+                id=retry[0],org=actor.org_id,actor=actor.principal_id))
+            b.matching(request,b.etag(parent['execution_epoch']))
+            refs = parent['result_refs']
+            if (parent['status']!='failed' or parent['error_code']!='ITEMS_FAILED' or refs.get('retry_child')
+                    or any(r['status']=='unknown' for r in refs['_items'])):
+                fail('RETRY_BLOCKED',409,'任务不可重试，请查看最新任务')
+            try:
+                work[:] = retry_rows(refs['_items'], retry[1])
+            except ValueError as exc:
+                fail('RETRY_BLOCKED',409,str(exc))
+            await b.execute(db,'UPDATE ea.task_run SET result_refs=CAST(:refs AS jsonb) WHERE id=:id',
+                            refs=b.canonical(dict(refs,retry_child=task)),id=retry[0])
+        else:
+            b.matching(request,b.course_etag(course))
         for item in data['knowledge_point_ids']:
             row = b.must(await b.one(db,'''SELECT code FROM ea.knowledge_point
                 WHERE id=:id AND course_id=:course AND org_id=:org FOR SHARE''',
@@ -295,7 +411,7 @@ async def generate_research(course_id, request, actor, db, data, course, source,
                     source_text=source['content'].get('body_text',''), source_id=str(source['id']),
                     source_hash=source['content_hash'], source_kind='course_material' if course_scope else 'real_student',
                     course_id=str(course_id) if course_scope else None, resource_kind=resource_kind,
-                    difficulty_label=difficulty_label,
+                    difficulty_label=difficulty_label, assessment=plan,
                 )
             except CandidateError as exc:
                 fail(str(exc),422,'请选择受支持的 Java 知识点及有效的文本资料')
@@ -304,6 +420,8 @@ async def generate_research(course_id, request, actor, db, data, course, source,
         await prepare()
         inputs = {'mode':'research_generator','run_mode':mode,'source_version_id':str(source['id']),
                   'policy_version_id':data['policy_version_id'],'max_calls':data['max_calls'], **course_options}
+        if work:
+            inputs.update(item_request=data,source_hash=source['content_hash'],parent_task=str(retry[0]) if retry else None)
         await b.execute(db,'''INSERT INTO ea.task_run
             (id,org_id,course_id,requested_by,operation,idempotency_key,input_hash,input_refs,status,
              attempt_count,max_attempts,budget_limit,lease_until)
@@ -371,6 +489,44 @@ async def generate_research(course_id, request, actor, db, data, course, source,
                 manifest=b.canonical(manifest),actor=actor.principal_id,provenance=candidate.provenance)
         return refs
 
+    async def run_items(db):
+        from generation import assessment
+        from generation_candidate import assemble_assessment
+        from item_jobs import collect
+
+        async def checkpoint():
+            updated = await b.one(db, '''UPDATE ea.task_run SET result_refs=CAST(:refs AS jsonb),
+                lease_until=clock_timestamp()+interval '12 minutes',updated_at=clock_timestamp()
+                WHERE id=:id AND status='running' AND lease_until>clock_timestamp() RETURNING id''',
+                refs=b.canonical({'_items':work}),id=task)
+            if not updated:
+                raise CandidateError('JOB_OUTCOME_UNKNOWN')
+            await db.commit()
+
+        async def generate_one(index, prior):
+            await authorize_generation(db)
+            await db.rollback()
+            code = list(targets)[index % len(targets)]
+            one = {code:targets[code]}
+            spec = assessment.single_plan(plan,index)
+            snap = build_real_snapshot(
+                student_id=None, targets=one, requirement=data['requirement'],
+                source_text=source['content']['body_text'],source_id=str(source['id']),
+                source_hash=source['content_hash'],source_kind='course_material',
+                course_id=str(course_id),resource_kind='exercise',assessment=spec,
+                difficulty_label=assessment.LEVELS[spec['difficulty']],prior_prompts=prior)
+            candidate = await asyncio.to_thread(
+                run_real_candidate, Path.home() / '.local/state/education-v2-generation',
+                current_scope, snapshot=snap, env_file=env_file, max_calls=data['max_calls'],
+                actor_id=str(actor.principal_id), course_id=str(course_id), job_id=f'{task}-q{index+1}',
+                targets=one, source_id=str(source['id']), source_hash=source['content_hash'])
+            return candidate.versions[-1]
+
+        versions = await collect(work, generate_one, checkpoint)
+        if not versions:
+            raise CandidateError('ITEMS_FAILED')
+        return assemble_assessment(plan,versions,targets)
+
     async def finish(db):
         try:
             await authorize_generation(db)
@@ -378,12 +534,12 @@ async def generate_research(course_id, request, actor, db, data, course, source,
             await db.rollback()
             if state['status'] != 'running':
                 return
-            candidate = await run()
+            candidate = await run_items(db) if work else await run()
             row = await b.one(db,'SELECT status FROM ea.task_run WHERE id=:id FOR UPDATE',id=task)
             if row['status'] == 'running':
                 await import_candidate(db, candidate)
             await db.commit()
-        except (CandidateError, HTTPException, DBAPIError) as exc:
+        except (CandidateError, HTTPException, DBAPIError, ValueError) as exc:
             await db.rollback()
             code = str(exc) if isinstance(exc,CandidateError) else 'GENERATION_IMPORT_BLOCKED'
             await b.execute(db,'''UPDATE ea.task_run SET status='failed',lease_until=NULL,
@@ -395,7 +551,8 @@ async def generate_research(course_id, request, actor, db, data, course, source,
         async with aclosing(get_db_session()) as sessions:
             await finish(await anext(sessions))
 
-    reserved = await b.write_once(db,actor,request,operation,data,course_id,reserve)
+    command = dict(data,retry=[str(retry[0]),retry[1]]) if retry else data
+    reserved = await b.write_once(db,actor,request,operation,command,course_id,reserve)
     if reserved['task_id'] != task:
         return await read_task(UUID(reserved['task_id']),request,actor,db)
     if fixture:
@@ -403,6 +560,36 @@ async def generate_research(course_id, request, actor, db, data, course, source,
     else:
         background_tasks.add_task(finish_in_background)
     return await read_task(UUID(task),request,actor,db)
+
+
+@router.post('/tasks/{task_id}/retry-item')
+@safe
+async def retry_item(task_id:UUID,request:Request,background_tasks:BackgroundTasks,
+                     actor=Depends(require_actor),db=Depends(get_db_session)):
+    body = await payload(request,'ItemRetry')
+    parent = b.must(await b.one(db,"""SELECT course_id,input_refs FROM ea.task_run
+        WHERE org_id=:org AND requested_by=:actor AND id=:id AND operation='generate'""",
+        org=actor.org_id,actor=actor.principal_id,id=task_id))
+    course_id = parent['course_id']
+    course = await b.course_row(db,actor,course_id,'content.generate')
+    inputs = parent['input_refs']
+    if not inputs.get('item_request') or body.get('confirm_paid') is not True:
+        fail('RETRY_BLOCKED',409,'仅支持已确认的逐题重试')
+    data = dict(inputs['item_request'],budget_limit=body['budget_limit'])
+    rules = b.policy_rules(await policy(db,actor,course_id,data['policy_version_id']))
+    if ('research_generator' not in rules['allowed_generation_modes']
+            or not 0 < data['budget_limit'] <= rules['maximum_task_budget']):
+        fail('POLICY_BUDGET_EXCEEDED',422)
+    source = await b.resource_version(db,actor,inputs['source_version_id'],'content.read')
+    if (source['course_id']!=course_id or source['archived_at'] or source['processing_state']!='ready'
+            or source['content_hash'] != inputs['source_hash']):
+        fail('SOURCE_NOT_READY',409)
+    env_file = b.generation_env_file()
+    if not env_file:
+        fail('RESEARCH_NOT_CONNECTED',503)
+    assessment_modules()
+    return await generate_research(course_id,request,actor,db,data,course,source,env_file,
+                                   background_tasks,retry=(task_id,body['number']))
 
 
 # 根据请求者身份返回任务元数据；恢复资格由数据库时钟和封存记录判定。
@@ -424,6 +611,22 @@ async def read_task(task_id:UUID,request:Request,actor=Depends(require_actor),db
     if actor.role=='admin':result['result_refs']={}
     can_cancel=result['status'] in ('queued','running')
     result.update(capability_status=None,run_mode=t['input_refs'].get('run_mode'),output_kind='none' if actor.role=='admin' else ('resource_candidate' if t['operation']=='generate' else 'projection'),can_cancel=can_cancel,can_retry=False,retry_block_reason='真实研究任务恢复尚未接通',cancellation_scope='prevent_result_application' if can_cancel else None,etag=b.etag(t['execution_epoch']))
+    if t['input_refs'].get('item_request'):
+        refs = t['result_refs'] or {}
+        result['result_refs'] = {k:v for k,v in result['result_refs'].items() if k not in ('_items','retry_child')}
+        if actor.role=='teacher':
+            assessment_modules()
+            from item_jobs import progress, public_rows
+            items = refs.get('_items') or progress(t['input_refs']['assessment'])
+            if result['status']=='succeeded':
+                for item in items:
+                    item['status']='succeeded'
+            can_retry = (str(actor.principal_id) == str(t['requested_by']) and result['status']=='failed'
+                         and result['error_code']=='ITEMS_FAILED' and not refs.get('retry_child')
+                         and all(row['status']!='unknown' for row in items)
+                         and any(row['status']=='failed' for row in items))
+            result.update(item_progress=public_rows(items),max_calls_per_item=t['input_refs']['max_calls'],
+                          can_retry=can_retry,retry_block_reason=None if can_retry else '只可重试最新任务中已明确失败的题目')
     if t['operation'] == 'recommend':
         from src.education.recommendation_lifecycle import recovery_state
         recovery = recovery_state(t)
@@ -563,6 +766,7 @@ async def create_binding(course_id:int,request:Request,actor=Depends(require_act
     data=await payload(request,'BindingCreate');c=await b.course_row(db,actor,course_id,'task.manage',class_id=data['usergroup_id'])
     v=await b.resource_version(db,actor,data['resource_version_id'],'content.read')
     if v['course_id']!=course_id or not v['content'].get('questions'):fail('INVALID_ASSIGNMENT_RESOURCE',422,'请选择含题目的练习版本')
+    settings=b.binding_settings(v['content'],data)
     await policy(db,actor,course_id,data['policy_version_id'])
     if (data['new_rubric'] is None)==(data['rubric_version_id'] is None):fail('INVALID_RUBRIC',422)
     async def change():
@@ -596,7 +800,7 @@ async def create_binding(course_id:int,request:Request,actor=Depends(require_act
             assignment=b.must(await b.one(db,'SELECT id FROM public.assignment WHERE id=:id AND course_id=:course AND org_id=:org',id=data['assignment_id'],course=course_id,org=actor.org_id));aid=assignment['id']
         prior=await b.one(db,'SELECT coalesce(max(version),0) version FROM ea.assignment_binding WHERE assignment_id=:id',id=aid)
         binding_id=str(uuid4())
-        await b.execute(db,'INSERT INTO ea.assignment_binding(id,org_id,course_id,assignment_id,version,resource_version_id,rubric_version_id,policy_version_id,publication_event_id,usergroup_id,opens_at,due_at,max_attempts,answer_release,allow_review,rules_snapshot,created_by) VALUES(:id,:org,:course,:assignment,:version,:resource,:rubric,:policy,:publication,:grp,:opens,:due,:max,:release,:review,CAST(:rules AS jsonb),:actor)',id=binding_id,org=actor.org_id,course=course_id,assignment=aid,version=prior['version']+1,resource=v['id'],rubric=rid,policy=data['policy_version_id'],publication=data['publication_event_id'],grp=data['usergroup_id'],opens=datetime.fromisoformat(data['opens_at'].replace('Z','+00:00')),due=datetime.fromisoformat(data['due_at'].replace('Z','+00:00')),max=data['max_attempts'],release=data['answer_release'],review=data['allow_review'],rules=b.canonical({'title':data['title'],'description':data['description'],'provenance':'demo','policy_rules':rules,'deterministic_checks':checks,'checker_version':'demo-policy-v2'}),actor=actor.principal_id)
+        await b.execute(db,'INSERT INTO ea.assignment_binding(id,org_id,course_id,assignment_id,version,resource_version_id,rubric_version_id,policy_version_id,publication_event_id,usergroup_id,opens_at,due_at,max_attempts,answer_release,allow_review,rules_snapshot,created_by) VALUES(:id,:org,:course,:assignment,:version,:resource,:rubric,:policy,:publication,:grp,:opens,:due,:max,:release,:review,CAST(:rules AS jsonb),:actor)',id=binding_id,org=actor.org_id,course=course_id,assignment=aid,version=prior['version']+1,resource=v['id'],rubric=rid,policy=data['policy_version_id'],publication=data['publication_event_id'],grp=data['usergroup_id'],opens=datetime.fromisoformat(data['opens_at'].replace('Z','+00:00')),due=datetime.fromisoformat(data['due_at'].replace('Z','+00:00')),max=data['max_attempts'],release='after_effective' if data['answer_release']=='after_submit' else data['answer_release'],review=data['allow_review'],rules=b.canonical({**settings,'title':data['title'],'description':data['description'],'provenance':'demo','policy_rules':rules,'deterministic_checks':checks,'checker_version':'demo-policy-v2'}),actor=actor.principal_id)
         members=await b.rows(db,"SELECT m.user_id FROM public.usergroupuser m JOIN ea.principal p ON p.user_id=m.user_id AND p.org_id=m.org_id WHERE m.org_id=:org AND m.usergroup_id=:grp AND (m.expires_at IS NULL OR m.expires_at>now()) AND p.disabled_at IS NULL AND NOT EXISTS (SELECT 1 FROM ea.action_grant g WHERE g.principal_id=p.id AND g.revoked_at IS NULL AND g.starts_at<=now() AND (g.expires_at IS NULL OR g.expires_at>now()))",org=actor.org_id,grp=data['usergroup_id'])
         if not members:fail('NO_RECIPIENTS',409,'当前班级没有可布置的学生')
         for member in members:
@@ -627,12 +831,23 @@ async def start_attempt(binding_id:UUID,request:Request,actor=Depends(require_ac
     async def change():
         current=await b.binding_row(db,actor,binding_id);b.matching(request,b.binding_etag(current))
         rec=b.must(await b.one(db,'SELECT * FROM ea.assignment_recipient WHERE id=:id AND binding_id=:binding AND student_id=:student FOR UPDATE',id=data['recipient_id'],binding=binding_id,student=actor.user_id))
-        opened=await b.one(db,"SELECT id FROM ea.attempt WHERE recipient_id=:id AND status='draft'",id=rec['id'])
-        if opened:return {'attempt_id':str(opened['id'])}
+        if current['rules_snapshot'].get('exam') and data.get('resubmission_grant_id'):
+            fail('INVALID_EXAM_RULES',409,'考试不能使用补交授权')
+        opened=await b.one(db,"""SELECT a.id,a.created_at,g.expires_at grant_end,clock_timestamp() checked_at
+            FROM ea.attempt a LEFT JOIN ea.resubmission_grant g ON g.id=a.resubmission_grant_id
+            WHERE a.recipient_id=:id AND a.status='draft' FOR UPDATE OF a""",id=rec['id'])
+        if opened:
+            deadline=b.attempt_deadline(current,opened)
+            if not deadline or opened['checked_at'] < deadline:
+                return {'attempt_id':str(opened['id'])}
+            # Expired drafts consume a slot. A failed new allocation rolls back this update.
+            if current['rules_snapshot'].get('exam'):
+                b.check_deadline(deadline,opened['checked_at'])
+            await b.execute(db,"UPDATE ea.attempt SET status='abandoned',updated_at=clock_timestamp() WHERE id=:id",id=opened['id'])
         prior=await b.one(db,'SELECT coalesce(max(attempt_no),0) number FROM ea.attempt WHERE recipient_id=:id',id=rec['id']);gid=data.get('resubmission_grant_id');slot=None
         if gid:
             grant=b.must(await b.one(db,'SELECT * FROM ea.resubmission_grant WHERE id=:id AND recipient_id=:r FOR UPDATE',id=gid,r=rec['id']));slots=await b.one(db,'SELECT coalesce(max(grant_slot),0) number FROM ea.attempt WHERE resubmission_grant_id=:id',id=gid);slot=slots['number']+1
-        aid=str(uuid4());await b.execute(db,"INSERT INTO ea.attempt(id,org_id,course_id,recipient_id,binding_id,student_id,attempt_no,resource_version_id,rubric_version_id,resubmission_grant_id,grant_slot,draft,start_key) VALUES(:id,:org,:course,:recipient,:binding,:student,:number,:resource,:rubric,:grant,:slot,'{\"answers\":[]}',:key)",id=aid,org=actor.org_id,course=obj['course_id'],recipient=rec['id'],binding=binding_id,student=actor.user_id,number=prior['number']+1,resource=obj['resource_version_id'],rubric=obj['rubric_version_id'],grant=gid,slot=slot,key=request.headers['idempotency-key'])
+        aid=str(uuid4());await b.execute(db,"INSERT INTO ea.attempt(id,org_id,course_id,recipient_id,binding_id,student_id,attempt_no,resource_version_id,rubric_version_id,resubmission_grant_id,grant_slot,draft,start_key,created_at) VALUES(:id,:org,:course,:recipient,:binding,:student,:number,:resource,:rubric,:grant,:slot,'{\"answers\":[]}',:key,clock_timestamp())",id=aid,org=actor.org_id,course=obj['course_id'],recipient=rec['id'],binding=binding_id,student=actor.user_id,number=prior['number']+1,resource=obj['resource_version_id'],rubric=obj['rubric_version_id'],grant=gid,slot=slot,key=request.headers['idempotency-key'])
         return {'attempt_id':aid}
     refs=await b.write_once(db,actor,request,'attempt.start',data,obj['course_id'],change)
     return await b.get_attempt(db,actor,refs['attempt_id'])
@@ -664,7 +879,9 @@ async def save_draft(attempt_id:UUID,request:Request,actor=Depends(require_actor
         a=await b.attempt_row(db,actor,attempt_id,True);b.matching(request,b.etag(a['draft_revision']))
         if a['status']!='draft' or data['expected_version']!=a['draft_revision']:fail('VERSION_CONFLICT',409)
         content=b.must(await b.one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=a['resource_version_id']))['content'];validate_answers(content,data['draft'])
-        await b.execute(db,'UPDATE ea.attempt SET draft=CAST(:draft AS jsonb),draft_revision=draft_revision+1,updated_at=now() WHERE id=:id',draft=b.canonical(data['draft']),id=attempt_id)
+        await b.record_draft_edits(db, actor, a, data['draft'])
+        saved=await b.one(db,'UPDATE ea.attempt SET draft=CAST(:draft AS jsonb),draft_revision=draft_revision+1,updated_at=clock_timestamp() WHERE id=:id RETURNING updated_at',draft=b.canonical(data['draft']),id=attempt_id)
+        b.check_deadline(a['expires_at'],saved['updated_at'])
         return {'attempt_id':str(attempt_id),'draft_revision':a['draft_revision']+1}
     await b.write_once(db,actor,request,'attempt.draft',data,obj['course_id'],change)
     return await b.get_attempt(db,actor,attempt_id)
@@ -678,7 +895,8 @@ async def submit(attempt_id:UUID,request:Request,actor=Depends(require_actor),db
         a=await b.attempt_row(db,actor,attempt_id,True);b.matching(request,b.etag(a['draft_revision']))
         if a['status']!='draft' or data['expected_version']!=a['draft_revision'] or data['answer_hash']!=b.digest(a['draft']):fail('VERSION_CONFLICT',409,'提交必须匹配已保存的最新草稿')
         binding=await b.binding_row(db,actor,a['binding_id']);validate_answers(binding['content'],a['draft'],True)
-        sid=str(uuid4());await b.execute(db,"INSERT INTO ea.submission(id,org_id,course_id,attempt_id,student_id,idempotency_key,request_hash,answer_snapshot,provenance) VALUES(:id,:org,:course,:attempt,:student,:key,:hash,CAST(:answer AS jsonb),'demo')",id=sid,org=actor.org_id,course=a['course_id'],attempt=attempt_id,student=actor.user_id,key=request.headers['idempotency-key'],hash=b.digest(data),answer=b.canonical(a['draft']))
+        sid=str(uuid4());accepted=await b.one(db,"INSERT INTO ea.submission(id,org_id,course_id,attempt_id,student_id,idempotency_key,request_hash,answer_snapshot,provenance) VALUES(:id,:org,:course,:attempt,:student,:key,:hash,CAST(:answer AS jsonb),'demo') RETURNING accepted_at",id=sid,org=actor.org_id,course=a['course_id'],attempt=attempt_id,student=actor.user_id,key=request.headers['idempotency-key'],hash=b.digest(data),answer=b.canonical(a['draft']))
+        b.check_deadline(a['expires_at'],accepted['accepted_at'])
         questions=binding['content']['questions'];keys={x['item_id']:x for x in binding['restricted_content'].get('answers',[])};answers={x['item_id']:x['value'] for x in a['draft']['answers']}
         if all(q['type'] in ('boolean','single_choice') and q['item_id'] in keys for q in questions) and objective_keys_valid(questions,{item:key['value'] for item,key in keys.items()}):
             item_scores=[{'item_id':q['item_id'],'score':q['maximum_score'] if type(answers[q['item_id']]) is type(keys[q['item_id']]['value']) and answers[q['item_id']]==keys[q['item_id']]['value'] else 0,'maximum_score':q['maximum_score'],'feedback':'依据绑定版本的标准答案评分'} for q in questions]
@@ -787,6 +1005,7 @@ async def resolve_review(review_request_id:UUID,request:Request,actor=Depends(re
 @safe
 async def resubmission_grant(recipient_id:UUID,request:Request,actor=Depends(require_actor),db=Depends(get_db_session)):
     data=await payload(request,'ResubmissionGrantCreate');rec=b.must(await b.one(db,'SELECT * FROM ea.assignment_recipient WHERE id=:id AND org_id=:org',id=recipient_id,org=actor.org_id));obj=await b.binding_row(db,actor,rec['binding_id'],'task.manage')
+    if obj['rules_snapshot'].get('exam'):fail('INVALID_EXAM_RULES',409,'考试不能追加补交授权')
     await require_course(db,actor,obj['course_id'],action='task.manage',student_id=rec['student_id'],class_id=rec['usergroup_id'])
     async def change():
         b.matching(request,b.binding_etag(obj));row=b.must(await b.one(db,'INSERT INTO ea.resubmission_grant(org_id,course_id,recipient_id,binding_id,student_id,grant_kind,starts_at,expires_at,allowed_attempts,granted_by,reason) VALUES(:org,:course,:recipient,:binding,:student,:kind,:starts,:expires,:allowed,:actor,:reason) RETURNING id',org=actor.org_id,course=obj['course_id'],recipient=recipient_id,binding=rec['binding_id'],student=rec['student_id'],kind=data['grant_kind'],starts=datetime.fromisoformat(data['starts_at'].replace('Z','+00:00')),expires=datetime.fromisoformat(data['expires_at'].replace('Z','+00:00')),allowed=data['allowed_attempts'],actor=actor.principal_id,reason=data['reason']))
