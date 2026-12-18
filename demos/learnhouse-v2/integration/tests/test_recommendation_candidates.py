@@ -31,6 +31,13 @@ class CandidateDatabase(qa.SingleUserDatabase):
                 extra = extra.replace("'q1','prompt','QA'", """'new','prompt','新区间判断',
                     'difficulty','standard','error_tags',jsonb_build_array('boundary_condition')""")
                 sql = sql[:end] + extra + sql[end:]
+            if self.scenario == "test_assessment_exam":
+                sql = sql.replace("jsonb_build_object('knowledge_point_ids'",
+                                  "jsonb_build_object('assessment',jsonb_build_object('kind','exam'),'knowledge_point_ids'")
+            if self.scenario == "test_manifest_exam":
+                sql = sql.replace("created_by,content) VALUES(1,10,resource",
+                                  "created_by,source_manifest,content) VALUES(1,10,resource")
+                sql = sql.replace("'demo',teacher,", """'demo',teacher,'{"assessment":{"kind":"exam"}}',""")
             if self.scenario == "test_exam_purpose":
                 sql = sql.replace("jsonb_build_object('knowledge_point_ids'", "jsonb_build_object('resource_purpose','exam','knowledge_point_ids'")
             if self.scenario == "test_exam":
@@ -98,6 +105,12 @@ class CandidateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.items(), [])
 
     async def test_exam(self):
+        self.assertEqual(await self.items(), [])
+
+    async def test_assessment_exam(self):
+        self.assertEqual(await self.items(), [])
+
+    async def test_manifest_exam(self):
         self.assertEqual(await self.items(), [])
 
     async def test_exam_purpose(self):

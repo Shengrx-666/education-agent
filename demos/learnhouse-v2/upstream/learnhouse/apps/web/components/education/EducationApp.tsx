@@ -1281,7 +1281,7 @@ function Generator({
       <Panel padded className="min-w-0">
         <form className="edu-form grid-cols-1" onSubmit={generate}
           onChange={(event) => {
-            if (event.target.name !== 'confirm_paid') setConfirmed(false)
+            if (!(event.target instanceof HTMLInputElement) || event.target.name !== 'confirm_paid') setConfirmed(false)
           }}>
           <h2>{gap ? '按缺题目标备课' : '按课程资料备课'}</h2>
           {gap && !executeMode && <Notice>当前使用固定题目，教学目标不会改变题干。请检查是否与已做练习重复。</Notice>}
@@ -1360,7 +1360,7 @@ function Generator({
             <div className="edu-inline">
               {['讲义', '练习', '试卷'].map((name, i) => (
                 <label key={name} className="edu-inline cursor-pointer rounded-lh-control border border-lh-border px-3 py-2 has-checked:bg-lh-surface-muted has-checked:font-semibold has-disabled:opacity-50">
-                  <input type="radio" name="resource" disabled={i === 0 ? generationMode === 'rule_template' : i === 2 && fixtureMode}
+                  <input type="radio" name="resource" disabled={!!gap || (i === 0 ? generationMode === 'rule_template' : i === 2 && fixtureMode)}
                     checked={resourceKind === 'lesson' ? i === 0 : exam ? i === 2 : i === 1}
                     onChange={() => {
                       setResourceKind(i === 0 ? 'lesson' : 'exercise')
@@ -1374,7 +1374,7 @@ function Generator({
               ))}
             </div>
           </fieldset>
-          {!exam && resourceKind === 'exercise' && !fixtureMode && (
+          {!gap && !exam && resourceKind === 'exercise' && !fixtureMode && (
             <label className="edu-inline">
               <input type="checkbox" checked={layout === 'default'}
                 onChange={(e) => setLayout(e.target.checked ? 'default' : 'exercise')} />
@@ -1383,7 +1383,7 @@ function Generator({
           )}
           {!configured && (fixtureMode || executeMode) && (
               <Field label="难度">
-                <select className={INPUT} value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>
+                <select className={INPUT} disabled={!!gap} value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>
                   <option value="foundation">基础</option>
                   <option value="standard">中等</option>
                   <option value="challenge">困难</option>
@@ -1454,11 +1454,15 @@ function Generator({
           </Field>
           {executeMode && (
             <>
-              <Field label="课程审批额度">
+              <Field label={configured ? '本次组题总预算（元）' : '本次生成总预算（元）'}>
                 <input className={INPUT} type="number" min="0.000001" step="any"
                   max={executeCapability.maximum_task_budget} required value={budgetLimit}
                   onChange={(e) => { setBudgetLimit(e.target.value); setConfirmed(false) }} />
               </Field>
+              <p className="edu-small edu-muted">
+                {configured ? '全部题目共用这笔预算，包含生成、审核和修订。' : '生成、审核和修订共用这笔预算。'}
+                系统按配置单价预留额度，余额不足或费用无法确认时停止请求。
+              </p>
               <Field label={configured ? `每题请求上限（共 ${count} 题，最多 ${count * maxCalls} 次请求，共用课程审批额度）` : '模型请求次数上限'}>
                 <input className={INPUT} type="number" min={2} max={8} required value={maxCalls}
                   onChange={(e) => { setMaxCalls(Number(e.target.value)); setConfirmed(false) }} />
@@ -1650,6 +1654,74 @@ function Questions({
     </div>
   )
 }
+function PracticeTags({ resource, policyId, onSaved }: {
+  resource: D
+  policyId: string
+  onSaved: () => void
+}) {
+  const questions: D[] = resource.content.questions
+  const [edits, setEdits] = useState<Record<string, string>>({})
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  async function save(e: React.FormEvent) {
+    e.preventDefault()
+    if (saving || !Object.keys(edits).length) return
+    setSaving(true)
+    setError('')
+    try {
+      const updated = questions.map((q) => {
+        if (!Object.prototype.hasOwnProperty.call(edits, q.item_id)) return q
+        const tag = edits[q.item_id]
+        return { ...q, error_tags: tag ? [tag] : [] }
+      })
+      await api('/resources/' + resource.resource_id + '/versions', {
+        method: 'POST', etag: resource.etag,
+        body: {
+          expected_version: resource.version.version, policy_version_id: policyId,
+          content: { ...resource.content, questions: updated },
+          restricted_content: resource.restricted_content, reason: '教师核对并修订逐题专项标签',
+        },
+      })
+      onSaved()
+    } catch (ex) {
+      setError((ex as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <Panel padded>
+      <details>
+        <summary>设置每道题的练习重点</summary>
+        <form className="edu-form mt-3" onSubmit={save}>
+          <p className="edu-small edu-muted">
+            请按题目实际考查的内容选择。修改后生成新版本，需重新检查、审核、发布和布置。已布置的作业保持原样。
+          </p>
+          {questions.map((q, index) => (
+            <Field key={q.item_id} label={`第 ${index + 1} 题 · ${q.prompt.slice(0, 42)}`}>
+              <select className={INPUT} disabled={saving}
+                value={edits[q.item_id] ?? '__keep'}
+                onChange={(e) => {
+                  const next = { ...edits }
+                  if (e.target.value === '__keep') delete next[q.item_id]
+                  else next[q.item_id] = e.target.value
+                  setEdits(next)
+                }}>
+                <option value="__keep">保留当前设置（{q.error_tags?.map((t: string) => errorLabels[t] || t).join('、') || '通用练习'}）</option>
+                <option value="">通用练习</option>
+                {Object.entries(errorLabels).filter(([tag]) => !['insufficient_evidence', 'boundary_condition'].includes(tag))
+                  .map(([tag, name]) => <option key={tag} value={tag}>{name}</option>)}
+              </select>
+            </Field>
+          ))}
+          {error && <Notice error>{error}</Notice>}
+          <Button type="submit" loading={saving} disabled={!Object.keys(edits).length}>保存为新版本</Button>
+        </form>
+      </details>
+    </Panel>
+  )
+}
+
 function Resource({
   role,
   id,
@@ -1752,6 +1824,16 @@ function Resource({
                       </details>
                     ))}
                   </Panel>
+                )}
+                {role === 'teacher' && d.kind === 'exercise' && d.content.assessment?.kind === 'exercise'
+                  && d.content.questions?.length > 0 && d.restricted_content && (
+                  <PracticeTags key={d.version.id} resource={d}
+                    policyId={course.data?.policy_version_id || d.version.policy_version_id}
+                    onSaved={() => {
+                      notify('练习重点已保存，请检查并审核新版本')
+                      state.reload()
+                      course.reload()
+                    }} />
                 )}
                 {role === 'teacher' ? (
                   <Panel padded className="edu-stack">
@@ -2957,36 +3039,9 @@ const errorLabels: Record<string, string> = {
   output_format_error: '输出格式错误', syntax_error: '语法错误', insufficient_evidence: '证据不足',
 }
 
-function PracticeSource({ source }: { source: D }) {
-  const [show, setShow] = useState(false)
-  const state = useRemote(show ? `/evidence/${source.evidence_id}/content` : null)
-  return (
-    <div className="edu-stack">
-      <Button onClick={() => setShow(!show)}>
-        {show ? '收起作答依据' : '查看作答依据'}
-        {source.item_id && ` · ${source.item_id} · ${typeNames[source.question_type]} · ${errorLabels[source.error_subtype] || ''}`}
-      </Button>
-      {show && <AsyncContent state={state}>{(d) => (
-        <div className="edu-stack">
-          <Questions content={d.question_content} answers={d.answer_snapshot?.answers} readOnly />
-          {d.effective_grade?.item_scores?.map((q: D) => (
-            <p key={q.item_id}>{q.item_id} 得分 {q.score} / {q.maximum_score} {q.teacher_feedback || q.feedback}</p>
-          ))}
-          <Link href={pathFor('student', `/submissions/${d.submission_id}`)}>查看提交与评分记录</Link>
-        </div>
-      )}</AsyncContent>}
-    </div>
-  )
-}
-
-function PracticeDetail({ item, decision, points }: { item: D; decision: D; points: D[] }) {
+function PracticeDetail({ item, points }: { item: D; points: D[] }) {
   const p = item.practice
   const concept = points.find((point) => point.code === p.concept_id)?.label || p.concept_id
-  const matches = [
-    p.match_relations.same_concept && '同知识点',
-    p.match_relations.same_error_type && '同错误类型',
-    p.match_relations.same_question_type && '同题型',
-  ].filter(Boolean)
   return (
     <div className="min-w-0 break-words">
       <div className="edu-inline">
@@ -2998,15 +3053,6 @@ function PracticeDetail({ item, decision, points }: { item: D; decision: D; poin
       <details>
         <summary className="cursor-pointer">为什么推荐这道题</summary>
         <p className="mt-2">{p.reason}</p>
-        <p className="edu-small edu-muted">
-          画像第 {decision.profile_version} 版 · {p.evidence_count} 条相关记录 · {matches.join('、')}
-        </p>
-        {p.sources?.map((source: D) => (
-          <PracticeSource key={source.evidence_id + '/' + source.item_id} source={source} />
-        ))}
-        {p.observed_at?.map((time: string) => (
-          <p className="edu-small edu-muted" key={time}>学习记录时间 {date(time)}</p>
-        ))}
       </details>
     </div>
   )
@@ -3062,7 +3108,7 @@ function ResearchSuggestion({
       ).map((item: D) => (
         <div key={`${item.binding_id}-${item.practice?.rank ?? 0}`} className="edu-list-row">
           {item.practice
-            ? <PracticeDetail item={item} decision={decision} points={knowledgePoints} />
+            ? <PracticeDetail item={item} points={knowledgePoints} />
             : <span>{item.title}</span>}
           {teacher ? (
             <Link className={buttonClass('secondary', 'sm')} href={pathFor('teacher', `/bindings/${item.binding_id}`)}>
@@ -3458,7 +3504,7 @@ function LearningState({
                     {d.profile_dimensions.error_patterns?.by_category && (
                       <p className="edu-small edu-muted">
                         知识理解错误 {d.profile_dimensions.error_patterns.by_category.knowledge_misunderstanding || 0} 次 ·
-                        粗心失误 {d.profile_dimensions.error_patterns.by_category.careless_mistake || 0} 次 ·
+                        边界与审题待复核 {d.profile_dimensions.error_patterns.by_category.careless_mistake || 0} 次 ·
                         格式与语法错误 {d.profile_dimensions.error_patterns.by_category.format_or_syntax || 0} 次
                       </p>
                     )}
@@ -4085,6 +4131,18 @@ const reviewDimensions: Record<string, string> = {
   combination: '多知识点组合',
 }
 
+const generationErrors: Record<string, string> = {
+  GENERATION_BUDGET_EXHAUSTED: '剩余额度不足以发出下一次请求。已通过的题目会保留。',
+  GENERATION_COST_UNKNOWN: '上一次请求的用量无法确认，后续请求已停止。请先核对供应商账单。',
+  GENERATION_PRICE_UNCONFIGURED: '当前模型缺少计费单价，请联系管理员配置后再试。',
+  GENERATION_NOT_ATTEMPTED: '前面的请求已停止，这道题尚未发送。',
+  GENERATION_BUDGET_UNAVAILABLE: '暂时无法核对预算，已停止发送请求。',
+  GENERATION_REJECTED: '题稿未通过审核，请核对出题要求后再试。',
+  ITEMS_FAILED: '部分题目未完成。已通过的题目会保留，请查看各题状态。',
+  JOB_OUTCOME_UNKNOWN: '请求结果尚未确认，请先核对任务记录，避免重复计费。',
+  UPSTREAM_FAILED: '模型请求未完成，请核对模型配置和服务状态。',
+}
+
 function ItemProgress({ task, onRetry }: { task: D; onRetry: (next: D) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -4111,27 +4169,30 @@ function ItemProgress({ task, onRetry }: { task: D; onRetry: (next: D) => void }
     <div className="edu-stack">
       <h3>逐题进度 · 已完成 {rows.filter((r) => r.status === 'succeeded').length} / {rows.length}</h3>
       {error && <Notice error>{error}</Notice>}
+      <p className="edu-small edu-muted">
+        本次已占用 {Number(task.budget_spent ?? 0).toFixed(6)} 元，审批上限 {task.budget_limit} 元。实际费用以供应商账单为准。
+      </p>
       {rows.map((row) => (
         <div key={row.number} className="border-b border-lh-border pb-3">
           <div className="edu-inline justify-between">
             <span>第 {row.number} 题 · {questionTypes[row.type]} · {levels[row.difficulty]}</span>
             {row.status === 'unknown' ? <StatusPill status="warning">结果未知</StatusPill> : <Tag value={row.status} />}
           </div>
-          {row.error && <p className="edu-small edu-content">{row.error}</p>}
+          {row.error && <p className="edu-small edu-content">{generationErrors[row.error] || row.error}</p>}
           {task.can_retry && row.status === 'failed' && (
             <form className="edu-stack mt-3" onSubmit={(e) => retry(e, row.number)}
               onChange={(e) => {
-                if (e.target.name === 'budget_limit') {
+                if (e.target instanceof HTMLInputElement && e.target.name === 'budget_limit') {
                   const box = e.currentTarget.elements.namedItem('confirm_paid') as HTMLInputElement
                   box.checked = false
                 }
               }}>
-              <Field label="本题重试审批额度">
+              <Field label="本题重试新增预算（元）">
                 <input className={INPUT} type="number" min="0.000001" step="any" required name="budget_limit" />
               </Field>
               <label className="edu-inline">
                 <input type="checkbox" name="confirm_paid" required />
-                我确认重新发送本题资料给模型，最多请求 {task.max_calls_per_item} 次，供应商可能计费。
+                我确认仅重试本题，新增预算单独计算，最多请求 {task.max_calls_per_item} 次，供应商可能计费。
               </label>
               <AIButton type="submit" disabled={busy}>重试第 {row.number} 题</AIButton>
             </form>
@@ -4220,7 +4281,7 @@ function Task({ id }: { id: string }) {
               </span>
             </div>
             {d.error_code && (
-              <Notice error>{showRejection ? '题稿未通过模型审核，未创建可发布的练习。' : d.error_code}</Notice>
+              <Notice error>{showRejection ? '题稿未通过模型审核，未创建可发布的练习。' : generationErrors[d.error_code] || d.error_code}</Notice>
             )}
             {itemwise && <ItemProgress key={d.id} task={d} onRetry={(next) =>
               router.push(pathFor('teacher', `/tasks/${next.id}`))} />}

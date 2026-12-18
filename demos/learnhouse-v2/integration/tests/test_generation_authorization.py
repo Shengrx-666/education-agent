@@ -9,6 +9,7 @@ import __future__
 from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import json
 import os
 import socket
@@ -110,6 +111,9 @@ class MemoryDB:
 class GenerationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.db = MemoryDB()
+        home = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(Path, 'home', return_value=Path(home)))
+        self.usage = {'prompt_tokens':100, 'completion_tokens':50}
         self.calls = 0
         self.on_model = lambda: None
         self.jobs = []
@@ -128,6 +132,10 @@ class GenerationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
         async def one(db, sql, **params):
             if 'SELECT code FROM ea.knowledge_point' in sql:
                 return {'code': 'java.condition'}
+            if 'SET result_refs=CAST(:refs AS jsonb)' in sql:
+                db.item_progress = json.loads(params['refs'])['_items']
+                db.occupied = params['occupied']
+                return {'id': db.task_id}
             if 'SELECT status FROM ea.task_run' in sql:
                 return {'status': db.status}
             raise AssertionError('Unexpected one query: ' + sql)
@@ -135,9 +143,12 @@ class GenerationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
         async def execute(db, sql, **params):
             if 'INSERT INTO ea.task_run' in sql:
                 db.task_id, db.status = params['id'], 'running'
+            elif 'SET budget_spent=:occupied' in sql:
+                db.occupied = params['occupied']
             elif "SET status='failed'" in sql:
                 if db.status == 'running':
                     db.status = 'failed'
+                    db.error_code = params['code']
             elif "SET status='succeeded'" in sql:
                 db.status = 'succeeded'
             elif 'INSERT INTO ea.resource(' in sql:
@@ -166,8 +177,17 @@ class GenerationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
             yield self.db
 
         def model(*args, **kwargs):
-            self.calls += 1
-            self.on_model()
+            from generation.budget import GenerationBudget, BudgetError
+            def response(*args):
+                self.calls += 1
+                self.on_model()
+                return {'usage':self.usage}
+            try:
+                GenerationBudget(kwargs['generation_budget']).wrap(response)(
+                    'https://api.deepseek.com/chat/completions', 'unused',
+                    dict(model='deepseek-flash', messages=[dict(role='user', content='mock')], max_tokens=100), 5)
+            except BudgetError:
+                raise CandidateError('UPSTREAM_FAILED') from None
             version = SimpleNamespace(content={'title': 'Synthetic candidate'}, restricted={}, question_hash='question-hash')
             return SimpleNamespace(versions=(version,), provenance='simulated', artifact_hash='artifact-hash')
 
@@ -175,7 +195,11 @@ class GenerationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
             # Exercise revocation at the model boundary without spawning threads.
             return fn(*args, **kwargs)
 
-        candidate = SimpleNamespace(CandidateError=CandidateError, build_real_snapshot=lambda **kwargs: kwargs,
+        if str(EDUCATION.parents[5] / 'integration') not in sys.path:
+            sys.path.insert(0, str(EDUCATION.parents[5] / 'integration'))
+        import item_jobs
+        candidate = SimpleNamespace(CandidateError=CandidateError, CandidateVersion=item_jobs.CandidateVersion,
+                                    build_real_snapshot=lambda **kwargs: kwargs,
                                     run_real_candidate=model, run_fixture_candidate=model)
         business = SimpleNamespace(one=one, execute=execute, resource_version=resource_version,
             generation_env_file=lambda: self.env_file, write_once=write_once, digest=lambda value: 'input-hash',
@@ -189,16 +213,18 @@ class GenerationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
                 ('require_current_actor', 'require_course', 'fail')})
         load_functions(EDUCATION / 'business_routes.py', ['generate_research'], self.namespace)
         for guard in (patch.dict(sys.modules, generation_candidate=candidate),
-                      patch('profiling.api_client.read_env', return_value={'ZZZ_MAX_CALLS': '1', 'ZZZ_GENERATION_MAX_CALLS': '4'}),
+                      patch('profiling.api_client.read_env', return_value={'ZZZ_MAX_CALLS': '1',
+                             'ZZZ_GENERATION_MAX_CALLS': '4','ZZZ_MODEL': 'deepseek-flash',
+                             'ZZZ_BASE_URL': 'https://api.deepseek.com'}),
                       patch.object(socket.socket, 'connect', side_effect=AssertionError('NETWORK_FORBIDDEN')),
                       patch.object(subprocess, 'run', side_effect=AssertionError('SUBPROCESS_FORBIDDEN'))):
             guard.start()
             self.addCleanup(guard.stop)
 
-    async def queue(self, max_calls=4, course_scope=False):
+    async def queue(self, max_calls=4, course_scope=False, amount=1):
         data = dict(target_student_id=22, run_mode='execute', policy_version_id='policy-v1',
                     knowledge_point_ids=['knowledge-v1'], requirement='Synthetic exercise',
-                    max_calls=max_calls, budget_limit=1, max_attempts=1)
+                    max_calls=max_calls, budget_limit=amount, max_attempts=1)
         if course_scope:
             data.pop('target_student_id')
             data.update(mode='course_generator', resource_kind='lesson', difficulty='foundation')
@@ -207,6 +233,54 @@ class GenerationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
             env_file=self.env_file, background_tasks=SimpleNamespace(add_task=self.jobs.append))
         self.assertEqual(self.calls, 0)
         self.assertEqual(len(self.jobs), 1)
+
+    async def test_itemwise_shared_cap_is_checked_before_next_outbound_request(self):
+        from decimal import Decimal
+        from tempfile import TemporaryDirectory
+        from generation.budget import BudgetError, GenerationBudget, EXHAUSTED
+        from generation_candidate import CandidateVersion
+        import item_jobs
+
+        data = dict(mode='course_generator', run_mode='execute', policy_version_id='policy-v1',
+                    knowledge_point_ids=['knowledge-v1'], requirement='Synthetic assessment',
+                    max_calls=4, budget_limit=0.0022, max_attempts=1, itemwise=True,
+                    assessment=dict(kind='exercise', difficulty='standard',
+                                    sections=[dict(type='boolean', count=3, points=5)]))
+        request = SimpleNamespace(headers={'idempotency-key': 'synthetic-batch'})
+        settings = dict(ZZZ_MODEL='deepseek-flash', ZZZ_BASE_URL='https://api.deepseek.com')
+        sent = []
+        paths = []
+        def fake_cli(storage, active, *, generation_budget, **kwargs):
+            paths.append(generation_budget)
+            def model(*args):
+                sent.append(kwargs['job_id'])
+                return {'usage': {'prompt_tokens':100, 'completion_tokens':50}}
+            try:
+                GenerationBudget(generation_budget).wrap(model)(
+                    'https://api.deepseek.com/chat/completions','unused',
+                    dict(model='deepseek-flash',messages=[dict(role='user', content='practice')],max_tokens=100),
+                    5)
+            except BudgetError:
+                raise CandidateError('UPSTREAM_FAILED') from None
+            return SimpleNamespace(versions=[CandidateVersion({'questions':[{'prompt':'practice'}]}, {}, 'v1', {})])
+
+        candidate = sys.modules['generation_candidate']
+        with TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)), \
+                patch('profiling.api_client.read_env', return_value=settings), \
+                patch.object(item_jobs, 'CandidateError', CandidateError), \
+                patch.object(candidate, 'run_real_candidate', fake_cli), \
+                patch.object(candidate, 'assemble_assessment', create=True, side_effect=AssertionError('partial batch')):
+            await self.namespace['generate_research'](7, request, self.actor, self.db, data, {}, self.source,
+                env_file=self.env_file, background_tasks=SimpleNamespace(add_task=self.jobs.append))
+            await self.jobs[0]()
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(paths[0], paths[1])
+        self.assertEqual(self.db.status, 'failed')
+        self.assertEqual(self.db.error_code, EXHAUSTED)
+        self.assertEqual(self.db.occupied, Decimal('0.0006'))
+        self.assertEqual([r['status'] for r in self.db.item_progress], ['succeeded', 'failed', 'failed'])
+        self.assertEqual(self.db.resources, [])
 
     async def test_insufficient_model_calls_are_rejected_before_dispatch(self):
         with self.assertRaises(HTTPException) as denied:
@@ -225,6 +299,32 @@ class GenerationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.status, 'succeeded')
         self.assertEqual(len(self.db.resources), 1)
         self.assertEqual(self.db.identity_checks, 2)
+        self.assertEqual(str(self.db.occupied), '0.0006')
+
+    async def test_single_question_cannot_bypass_approved_amount(self):
+        await self.queue(amount=0.000001)
+        await self.finish()
+        self.assertEqual(self.calls, 0)
+        self.assertEqual(self.db.occupied, 0)
+        self.assertEqual(self.db.error_code, 'GENERATION_BUDGET_EXHAUSTED')
+        self.assertEqual(self.db.resources, [])
+
+    async def test_lesson_missing_usage_keeps_reservation_and_blocks_import(self):
+        self.usage = None
+        await self.queue(course_scope=True)
+        await self.finish()
+        self.assertEqual(self.calls, 1)
+        self.assertGreater(self.db.occupied, 0)
+        self.assertEqual(self.db.error_code, 'GENERATION_COST_UNKNOWN')
+        self.assertEqual(self.db.resources, [])
+
+    async def test_unknown_price_is_rejected_before_queueing_lesson(self):
+        with patch('profiling.api_client.read_env', return_value={'ZZZ_MODEL':'unknown',
+                                                                   'ZZZ_BASE_URL':'https://offline.invalid'}):
+            with self.assertRaises(HTTPException) as denied:
+                await self.queue(course_scope=True)
+        self.assertEqual(denied.exception.detail['code'], 'GENERATION_PRICE_UNCONFIGURED')
+        self.assertFalse(self.jobs)
 
     async def test_course_preparation_needs_no_student_membership(self):
         self.db.student_active = False

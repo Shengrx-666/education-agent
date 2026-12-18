@@ -13,6 +13,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -179,7 +180,9 @@ def build_supported_java_evidence(
     if not chosen_programs or not matched_codes:
         return None
 
-    observed_at = grade_revision_row.get("effective_at") or grade_revision_row.get("created_at")
+    # Regrading an old submission must not make it the most recent learning event.
+    observed_at = (submission_row.get("accepted_at") or grade_revision_row.get("effective_at")
+                   or grade_revision_row.get("created_at"))
     if isinstance(observed_at, datetime):
         ts = observed_at.astimezone(timezone.utc).isoformat()
     else:
@@ -793,6 +796,9 @@ def freeze_online_projection(projection, events, code_to_uuid, *, store, course_
             if c_code not in catalog["concepts"] and c_code in prof_concepts:
                 catalog["concepts"][c_code] = str(prof_concepts[c_code])
     source = deepcopy(projection.profile)
+    # Self-reports are private profile context, not evidence of mastery for the recommender.
+    if isinstance(source.get("profile_dimensions"), dict):
+        source["profile_dimensions"].pop("affect_and_motivation", None)
     source.update(course_id=str(course_id), method_kind="research_prototype")
     exported = export_profile_for_recommendation(source, str(student_id), str(course_id))
     if not exported.get("is_eligible_for_recommendation") or not exported.get("observations"):
@@ -943,10 +949,14 @@ def build_mixed_v2_evidence(
     elif isinstance(eval_fb_raw, str):
         overall_fb = eval_fb_raw.strip()
 
+    assessment = content.get("assessment") or source_manifest.get("assessment") or {}
     doc_difficulty = normalize_difficulty(
-        content.get("difficulty") or (source_manifest.get("difficulty") if isinstance(source_manifest, Mapping) else None)
+        assessment.get("difficulty") or content.get("difficulty") or source_manifest.get("difficulty")
     )
-    purpose = normalize_resource_purpose(content.get("resource_purpose") or content.get("purpose") or content.get("kind"))
+    purpose = "exam" if any(normalize_resource_purpose(value) == "exam" for value in (
+        assessment.get("kind"), content.get("resource_purpose"), content.get("purpose"),
+        content.get("kind"), source_manifest.get("resource_kind"), source_manifest.get("resource_purpose"),
+    )) else "practice"
 
     built_items = []
     for q in questions:
@@ -974,7 +984,14 @@ def build_mixed_v2_evidence(
 
         s_info = item_score_map.get(iid, {})
         iscore = float(s_info["score"]) if s_info.get("score") is not None else None
-        ifb = str(s_info.get("feedback") or s_info.get("comment") or "").strip()
+        feedback = str(s_info.get("teacher_feedback") or s_info.get("feedback") or s_info.get("comment") or "").strip()
+        remarks = [feedback] if feedback else []
+        for key, label in (("misconception", "概念错误"), ("missing_points", "缺失要点"),
+                           ("logic_issue", "逻辑问题"), ("boundary_issue", "边界问题")):
+            value = str(s_info.get(key) or "").strip()
+            if value:
+                remarks.append(f"{label}：{value}")
+        ifb = "；".join(remarks)
         ref_info = ref_map.get(iid, {})
         choices_tuple = tuple(
             {"key": str(ch.get("key", "")), "label": str(ch.get("label", ""))}
@@ -1011,7 +1028,7 @@ def build_mixed_v2_evidence(
                 student_answer=stu_val,
                 reference_answer=ref_val,
                 reference_rationale=str(ref_info.get("rationale") or ""),
-                rubric_description=criteria_map.get(iid, ""),
+                rubric_description=str(q.get("rubric") or criteria_map.get(iid, "")),
                 item_score=iscore,
                 teacher_feedback=ifb,
             )
@@ -1020,7 +1037,9 @@ def build_mixed_v2_evidence(
     if not built_items:
         return None
 
-    observed_at = grade_revision_row.get("effective_at") or grade_revision_row.get("created_at")
+    # Preserve the original attempt sequence when an earlier submission is regraded.
+    observed_at = (submission_row.get("accepted_at") or grade_revision_row.get("effective_at")
+                   or grade_revision_row.get("created_at"))
     if isinstance(observed_at, datetime):
         ts = observed_at.astimezone(timezone.utc).isoformat()
     else:
@@ -1152,6 +1171,9 @@ def run_mixed_online_profiling(
         raise ProfilingRunnerError("UNKNOWN_RESEARCH_CONCEPT")
 
     if env_file is not None:
+        if transport is None and (os.environ.get("EA_PROFILING_ENABLE_PAID") != "1"
+                or (provenance != "real" and os.environ.get("EA_PROFILING_ALLOW_DEMO_MODEL") != "1")):
+            raise ProfilingRunnerError("PAID_PROFILING_NOT_AUTHORIZED")
         try:
             settings = read_env(env_file)
             base_url = settings.get("ZZZ_BASE_URL") or settings.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com"
@@ -1187,7 +1209,8 @@ def run_mixed_online_profiling(
     prev_dims: Optional[Mapping[str, Any]] = None
     if isinstance(previous_research_fields, Mapping):
         cache_node = previous_research_fields.get("mixed_round_cache")
-        if isinstance(cache_node, Mapping) and isinstance(cache_node.get("items"), Mapping):
+        if (isinstance(cache_node, Mapping) and isinstance(cache_node.get("items"), Mapping)
+                and cache_node.get("source") == model_id and cache_node.get("method_version") == MIXED_PROMPT_VERSION):
             prev_cache = dict(cache_node["items"])
         dims_node = previous_research_fields.get("profile_dimensions")
         if isinstance(dims_node, Mapping) and isinstance(dims_node.get("items"), Mapping):
@@ -1200,8 +1223,6 @@ def run_mixed_online_profiling(
         for sub_ev in submissions:
             g_key = str(sub_ev.grade_revision_id)
             if not force_rebuild and g_key in prev_cache and isinstance(prev_cache[g_key], list) and prev_cache[g_key]:
-                diag_items = deepcopy(prev_cache[g_key])
-            elif force_rebuild and g_key in prev_cache and sub_ev.grade_revision == 1 and len(submissions) > 1:
                 diag_items = deepcopy(prev_cache[g_key])
             else:
                 diag_items = analyzer.analyze_submission(sub_ev)
@@ -1254,6 +1275,34 @@ def run_mixed_online_profiling(
         model_connection=model_conn,
         profile_dimensions=aggregated["profile_dimensions"],
     )
+
+
+def rebind_self_report_snapshot(fields, previous, profile_id, store):
+    """Bind the existing academic evidence to the new version without exporting private self-reports."""
+    from profiling_bridge import materialize_recommendation_input
+    from recommendation_input import load_frozen_json
+    from research_adapter import AdapterError
+
+    source = fields.pop("recommendation_input", None)
+    if not isinstance(source, dict):
+        return
+    try:
+        artifact = load_frozen_json(store, source["profile_sha256"])
+        catalog = load_frozen_json(store, source["catalog_sha256"])
+        if (str(artifact.get("profile_version_id")) != str(previous["id"])
+                or str(artifact.get("course_id")) != str(previous["course_id"])
+                or str(artifact.get("student_id")) != str(previous["student_id"])):
+            return
+        artifact.update(profile_version_id=str(profile_id), version=previous["version"] + 1,
+                        previous_profile_version_id=str(previous["id"]))
+        if isinstance(artifact.get("profile_dimensions"), dict):
+            artifact["profile_dimensions"].pop("affect_and_motivation", None)
+        fields["recommendation_input"] = materialize_recommendation_input(
+            store, artifact, catalog, method_version=source["method_version"], source=source["source"],
+            goal_concept_ids=source.get("goal_concept_ids", []), requirements=source.get("requirements", []))
+    except (OSError, KeyError, ValueError, AdapterError):
+        # A missing prior snapshot must not break the student's feedback or authorize stale inputs.
+        return
 
 
 def refresh_self_report_in_research_fields(

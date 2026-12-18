@@ -373,12 +373,13 @@ async def generate_research(course_id, request, actor, db, data, course, source,
     mode = data['run_mode']
     operation = 'generation.' + mode
     work = []
+    pricing = None
     if data.get('itemwise'):
         from item_jobs import progress, retry_rows
         work = progress(plan)
 
     async def prepare():
-        nonlocal snapshot
+        nonlocal snapshot, pricing
         await current_policy(db,actor,course_id,data['policy_version_id'])
         if retry:
             parent = b.must(await b.one(db, """SELECT * FROM ea.task_run
@@ -386,7 +387,7 @@ async def generate_research(course_id, request, actor, db, data, course, source,
                 id=retry[0],org=actor.org_id,actor=actor.principal_id))
             b.matching(request,b.etag(parent['execution_epoch']))
             refs = parent['result_refs']
-            if (parent['status']!='failed' or parent['error_code']!='ITEMS_FAILED' or refs.get('retry_child')
+            if (parent['status']!='failed' or parent['error_code'] not in ('ITEMS_FAILED','GENERATION_BUDGET_EXHAUSTED') or refs.get('retry_child')
                     or any(r['status']=='unknown' for r in refs['_items'])):
                 fail('RETRY_BLOCKED',409,'任务不可重试，请查看最新任务')
             try:
@@ -408,11 +409,18 @@ async def generate_research(course_id, request, actor, db, data, course, source,
             from generation.workflow import InsufficientGenerationCalls, generation_call_limit
             from profiling.api_client import read_env
             try:
-                generation_call_limit(read_env(env_file), data['max_calls'])
+                settings = read_env(env_file)
+                generation_call_limit(settings, data['max_calls'])
             except InsufficientGenerationCalls:
                 fail('GENERATION_CALL_LIMIT_TOO_LOW',422,'模型出题至少需要两次调用，分别生成首稿和独立审核；请检查提交次数与出题模型配置')
             except (OSError, ValueError):
                 fail('GENERATION_CONFIG_INVALID',422,'请检查出题模型配置中的调用次数')
+            from generation.budget import BudgetError, allowance, tariff
+            try:
+                allowance(data['budget_limit'])
+                pricing = tariff(settings)
+            except BudgetError as exc:
+                fail(str(exc),422,'模型生成需要正数预算（最多六位小数），且须配置生成与审核模型的人民币单价')
             try:
                 snapshot = build_real_snapshot(
                     student_id=student_id, targets=targets, requirement=data['requirement'],
@@ -444,13 +452,52 @@ async def generate_research(course_id, request, actor, db, data, course, source,
             return os.getenv('EA_GENERATION_FIXTURE_COURSE_ID') == str(course_id)
         return b.generation_env_file() == env_file
 
-    async def run():
+    storage = Path.home() / '.local/state/education-v2-generation'
+
+    def start_budget():
+        from generation.budget import GenerationBudget
+        import sqlite3
+        try:
+            return GenerationBudget.create(storage / 'budgets' / (task + '.sqlite3'),
+                                           data['budget_limit'], pricing)
+        except (OSError, sqlite3.Error):
+            raise CandidateError('GENERATION_BUDGET_UNAVAILABLE') from None
+
+    def budget_state(ledger):
+        import sqlite3
+        try:
+            return ledger.state()
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            raise CandidateError('GENERATION_BUDGET_UNAVAILABLE') from None
+
+    async def paid_generation(ledger, snap, **common):
+        try:
+            candidate = await asyncio.to_thread(
+                run_real_candidate, storage, current_scope, snapshot=snap, env_file=env_file,
+                max_calls=data['max_calls'], generation_budget=ledger.path, **common)
+        except CandidateError as exc:
+            # The CLI may only surface a generic upstream failure.
+            reason = budget_state(ledger)[1]
+            if reason:
+                raise CandidateError(reason) from exc
+            raise
+        reason = budget_state(ledger)[1]
+        if reason:
+            raise CandidateError(reason)
+        return candidate
+
+    async def run(db):
         common = dict(actor_id=str(actor.principal_id), course_id=str(course_id), job_id=task,
                       targets=targets, source_id=str(source['id']), source_hash=source['content_hash'])
         if not fixture:
-            return await asyncio.to_thread(run_real_candidate, Path.home() / '.local/state/education-v2-generation',
-                                           current_scope, snapshot=snapshot, env_file=env_file,
-                                           max_calls=data['max_calls'], **common)
+            ledger = start_budget()
+            try:
+                return await paid_generation(ledger, snapshot, **common)
+            finally:
+                # Keep spent/reserved funds even if the task was cancelled or publication fails.
+                await b.execute(db, '''UPDATE ea.task_run SET budget_spent=:occupied,
+                    updated_at=clock_timestamp() WHERE id=:id''', id=task, occupied=budget_state(ledger)[0])
+                await db.commit()
         return await asyncio.to_thread(run_fixture_candidate, demo / '.runtime' / 'generation-fixtures',
                                        current_scope, student_id=student_id, requirement=data['requirement'],
                                        resource_kind=resource_kind, difficulty_label=difficulty_label, **common)
@@ -505,12 +552,13 @@ async def generate_research(course_id, request, actor, db, data, course, source,
         from generation import assessment
         from generation_candidate import assemble_assessment
         from item_jobs import collect
+        ledger = start_budget()
 
         async def checkpoint():
             updated = await b.one(db, '''UPDATE ea.task_run SET result_refs=CAST(:refs AS jsonb),
-                lease_until=clock_timestamp()+interval '12 minutes',updated_at=clock_timestamp()
+                budget_spent=:occupied,lease_until=clock_timestamp()+interval '12 minutes',updated_at=clock_timestamp()
                 WHERE id=:id AND status='running' AND lease_until>clock_timestamp() RETURNING id''',
-                refs=b.canonical({'_items':work}),id=task)
+                refs=b.canonical({'_items':work}),id=task,occupied=budget_state(ledger)[0])
             if not updated:
                 raise CandidateError('JOB_OUTCOME_UNKNOWN')
             await db.commit()
@@ -527,16 +575,15 @@ async def generate_research(course_id, request, actor, db, data, course, source,
                 source_hash=source['content_hash'],source_kind='course_material',
                 course_id=str(course_id),resource_kind='exercise',assessment=spec,
                 difficulty_label=assessment.LEVELS[spec['difficulty']],prior_prompts=prior)
-            candidate = await asyncio.to_thread(
-                run_real_candidate, Path.home() / '.local/state/education-v2-generation',
-                current_scope, snapshot=snap, env_file=env_file, max_calls=data['max_calls'],
-                actor_id=str(actor.principal_id), course_id=str(course_id), job_id=f'{task}-q{index+1}',
-                targets=one, source_id=str(source['id']), source_hash=source['content_hash'])
+            candidate = await paid_generation(
+                ledger, snap, actor_id=str(actor.principal_id), course_id=str(course_id),
+                job_id=f'{task}-q{index+1}', targets=one, source_id=str(source['id']),
+                source_hash=source['content_hash'])
             return candidate.versions[-1]
 
         versions = await collect(work, generate_one, checkpoint)
         if not versions:
-            raise CandidateError('ITEMS_FAILED')
+            raise CandidateError(budget_state(ledger)[1] or 'ITEMS_FAILED')
         return assemble_assessment(plan,versions,targets)
 
     async def finish(db):
@@ -546,7 +593,7 @@ async def generate_research(course_id, request, actor, db, data, course, source,
             await db.rollback()
             if state['status'] != 'running':
                 return
-            candidate = await run_items(db) if work else await run()
+            candidate = await run_items(db) if work else await run(db)
             row = await b.one(db,'SELECT status FROM ea.task_run WHERE id=:id FOR UPDATE',id=task)
             if row['status'] == 'running':
                 await import_candidate(db, candidate)
@@ -634,7 +681,7 @@ async def read_task(task_id:UUID,request:Request,actor=Depends(require_actor),db
                 for item in items:
                     item['status']='succeeded'
             can_retry = (str(actor.principal_id) == str(t['requested_by']) and result['status']=='failed'
-                         and result['error_code']=='ITEMS_FAILED' and not refs.get('retry_child')
+                         and result['error_code'] in ('ITEMS_FAILED','GENERATION_BUDGET_EXHAUSTED') and not refs.get('retry_child')
                          and all(row['status']!='unknown' for row in items)
                          and any(row['status']=='failed' for row in items))
             result.update(item_progress=public_rows(items),max_calls_per_item=t['input_refs']['max_calls'],
@@ -1190,8 +1237,11 @@ async def create_self_report(course_id:int,request:Request,actor=Depends(require
         res = await b.record_self_report(db,actor,course_id,data,idem_key)
         return {'evidence_id':res['evidence_id'],'profile_version_id':res['profile_version_id']}
     refs=await b.write_once(db,actor,request,'profile.self_report',data,course_id,change)
-    ev_row=b.must(await b.one(db,'SELECT id,knowledge_point_id,observed_at,summary FROM ea.evidence_event WHERE id=:id',id=refs['evidence_id']))
-    return b.clean({'evidence_id':str(ev_row['id']),'profile_version_id':refs.get('profile_version_id'),'course_id':course_id,'student_id':actor.user_id,'knowledge_point_id':str(ev_row['knowledge_point_id']),'observed_at':ev_row['observed_at'],**(ev_row['summary'] or {})})
+    ev_row=b.must(await b.one(db, '''SELECT id,knowledge_point_id,observed_at,summary FROM ea.evidence_event
+        WHERE id=:id AND org_id=:org AND course_id=:course AND student_id=:student
+        AND source_type='observation' AND judgment_source='self_report' ''',
+        id=refs['evidence_id'],org=actor.org_id,course=course_id,student=actor.user_id))
+    return b.clean({'profile_version_id':refs.get('profile_version_id'),'course_id':course_id,'student_id':actor.user_id,'knowledge_point_id':str(ev_row['knowledge_point_id']),'observed_at':ev_row['observed_at'],**(ev_row['summary'] or {})})
 
 
 @router.post('/courses/{course_id}/students/{student_id}/interventions')

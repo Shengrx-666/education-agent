@@ -18,6 +18,8 @@ async def _approved(db, actor, course, bindings):
         JOIN ea.content_check c ON c.id=pub.review_id AND c.resource_version_id=v.id
              AND c.policy_version_id=pub.policy_version_id
         WHERE ab.org_id=:org AND ab.course_id=:course AND ab.id=ANY(CAST(:bindings AS uuid[]))
+          AND (v.content->'assessment'->>'kind') IS DISTINCT FROM 'exam'
+          AND (v.source_manifest->'assessment'->>'kind') IS DISTINCT FROM 'exam'
           AND r.kind='exercise' AND COALESCE(v.source_manifest->>'resource_kind','exercise')='exercise'
           AND COALESCE(v.source_manifest->>'resource_purpose','practice')='practice'
           AND COALESCE(v.content->>'resource_purpose','practice')='practice'
@@ -95,7 +97,7 @@ async def _source_types(db, profile, plan):
         fail("STALE_EVIDENCE", 409)
     rows = await b.rows(db, """
         SELECT e.id, kp.code, q->>'type' AS kind, q->>'item_id' AS item_id,
-               s.id AS submission_id, a.binding_id, g.id AS grade_id, e.observed_at
+               s.id AS submission_id, a.binding_id, g.id AS grade_id
         FROM ea.evidence_event e
         JOIN ea.knowledge_point kp ON kp.id=e.knowledge_point_id
         LEFT JOIN ea.grade_revision g ON g.id=e.grade_revision_id
@@ -129,10 +131,8 @@ async def _source_types(db, profile, plan):
                            and all(not issue[k] or str(r[k]) == issue[k]
                                    for k in ('submission_id','binding_id','grade_id')) for r in sources):
                     fail("UNMAPPED_EVIDENCE", 409)
-            if need['strategy'] == 'extension':
-                latest = max(sources, key=lambda r: (r['observed_at'],str(r['id'])))
-                need['event_ids'] = [str(latest['id'])]
-                need['evidence_ids'] = [rid for rid in need['evidence_ids'] if str(latest['id']) in records[rid]]
+            # A progression claim may depend on several rounds. Keep all validated
+            # references, independent of when a teacher last revised the grades.
         for rid in need["evidence_ids"]:
             kinds = {kind for eid in records.get(rid, ()) for kind in observed.get((code, eid), ())}
             if not kinds:

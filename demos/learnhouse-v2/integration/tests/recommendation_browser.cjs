@@ -23,7 +23,8 @@ const mocks = {
       StatCard='div', EmptyState='div', DashPageHeader=({title})=><h1>{title}</h1>,
       INPUT='', TEXTAREA='', buttonClass=()=>'',
       Button=({loading, disabled, children, type='button',onClick})=>
-        <button disabled={disabled||loading} type={type} onClick={onClick}>{children}</button>`,
+        <button disabled={disabled||loading} type={type} onClick={onClick}>{children}</button>,
+      AIButton=Button`,
 }
 esbuild.build({
   stdin: {contents:source+shell, loader:'tsx',resolveDir:dir},

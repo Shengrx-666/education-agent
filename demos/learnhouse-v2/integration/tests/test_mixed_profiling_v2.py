@@ -135,8 +135,10 @@ class MixedProfilingV2Tests(unittest.TestCase):
         self.business, self.HTTPException = _load_business_module(lambda: True)
         # 为纯单元测试提供 src.education.learning_progress 轻量级 stub
         import types
-        src_mod = sys.modules.setdefault("src", types.ModuleType("src"))
-        edu_mod = sys.modules.setdefault("src.education", types.ModuleType("src.education"))
+        # Never overwrite real package attributes or leave fake modules in later test suites.
+        src_mod = types.ModuleType("src")
+        edu_mod = types.ModuleType("src.education")
+        self.enterContext(patch.dict(sys.modules, {"src": src_mod, "src.education": edu_mod}))
         lp_mod = types.ModuleType("src.education.learning_progress")
         async def _lp(*args, **kwargs):
             return []
@@ -247,6 +249,86 @@ class MixedProfilingV2Tests(unittest.TestCase):
         }
         self.db.grade_revisions.append(grade)
         return sub, grade
+
+    def test_self_report_keys_are_scoped_to_the_student(self):
+        other = SimpleNamespace(**{**vars(self.student_actor), "user_id": 102})
+        records = []
+        for actor, state in [(self.student_actor, "calm"), (other, "confused"), (other, "confused")]:
+            result = _run_coro(self.business.record_self_report(
+                self.db, actor, 7, {"emotion_state": state, "learning_goal": "fix_errors",
+                                    "knowledge_point_id": self.kp_cond}, event_key="independent-request-1"))
+            records.append(result["evidence_id"])
+        self.assertNotEqual(records[0], records[1])
+        self.assertEqual(records[1], records[2])
+        self.assertEqual(len(self.db.evidence_events), 2)
+        self.assertEqual([e["student_id"] for e in self.db.evidence_events], [101, 102])
+
+    def test_assessment_contract_and_feedback(self):
+        resource = self.db.resource_versions[self.rv1]
+        content = resource["content"]
+        content["assessment"] = {"kind": "exam", "difficulty": "challenge"}
+        content["questions"][0]["difficulty"] = "foundation"
+        content["questions"][1]["difficulty"] = "standard"
+        content["questions"][2]["rubric"] = "先判断高分段"
+        accepted = datetime(2026, 1, 10, tzinfo=timezone.utc)
+        ev = pr.build_mixed_v2_evidence(
+            default_evidence_id="ev", evidence_ids_by_concept={},
+            submission_row={"id": "original", "accepted_at": accepted},
+            resource_version_row=resource,
+            grade_revision_row={"id": "new-grade", "effective_at": datetime(2026, 2, 10, tzinfo=timezone.utc)},
+            evaluation_row={"score": 75, "maximum_score": 100, "details": {"item_scores": [
+                {"item_id": "q4", "score": 15, "feedback": "请修改", "boundary_issue": "没有包含 60"}]}},
+            kp_uuid_to_code={self.kp_cond: "java.condition", self.kp_bool: "java.boolean_logic"})
+        self.assertEqual(ev.resource_purpose, "exam")
+        self.assertEqual([q.difficulty for q in ev.items], ["basic", "medium", "hard", "hard"])
+        self.assertEqual(ev.items[2].rubric_description, "先判断高分段")
+        self.assertIn("边界问题：没有包含 60", ev.items[3].teacher_feedback)
+        self.assertEqual(ev.observed_at, accepted.isoformat())
+
+        from profiling.mixed_analyzer import MixedSubmissionAnalyzer
+        concepts = {code: code for item in ev.items for code in item.concept_codes}
+        validate = MixedSubmissionAnalyzer(concepts, self.fail, model_id="offline")._make_validator(ev)
+        rows = [dict(item_id=item.item_id, concept_id=code, status="Unknown",
+                     error_category="insufficient_evidence", error_subtype="insufficient_evidence",
+                     description="缺少逐题反馈", evidence_quote="暂不能判断")
+                for item in ev.items for code in item.concept_codes]
+        validate({"item_diagnostics": rows})
+        with self.assertRaisesRegex(ValueError, "Every submitted item"):
+            validate({"item_diagnostics": rows[:-1]})
+        with self.assertRaisesRegex(ValueError, "Inconsistent status"):
+            validate({"item_diagnostics": [{**rows[0], "status": "Good"}, *rows[1:]]})
+
+    def test_explicit_authorization_required_for_model_in_demo(self):
+        args = dict(student_id="101", course_id="7", submissions=[SimpleNamespace(provenance="demo")], provenance="demo",
+                    code_to_uuid={"java.condition": self.kp_cond}, concept_labels={}, env_file=self.storage_root / "absent")
+        for cfg in ({}, {"EA_PROFILING_ENABLE_PAID": "1"}, {"EA_PROFILING_ALLOW_DEMO_MODEL": "1"}):
+            with patch.dict(os.environ, cfg, clear=True):
+                with self.assertRaisesRegex(pr.ProfilingRunnerError, "PAID_PROFILING_NOT_AUTHORIZED"):
+                    pr.run_mixed_online_profiling(self.storage_root, **args)
+
+    def test_concrete_boundary_and_format_evidence(self):
+        from profiling.mixed_analyzer import FixtureMixedProfilingClient, _determine_mastery_tier
+        client = FixtureMixedProfilingClient()
+
+        def classify(code, feedback=""):
+            return client._classify_item(
+                dict(item_id="q4", question_type="code_text", prompt="分数达到 60 时输出 OK。",
+                     allowed_concept_ids=["java.condition"], student_answer=code,
+                     item_score=30, item_maximum_score=40, teacher_item_feedback=feedback), "", 30, 40)
+
+        boundary = classify("return score > 60;")
+        self.assertEqual(boundary[2], "boundary_omission")
+        self.assertNotIn("粗心", boundary[3])
+        for code in ("return score > 70;", "return score < 60;", "return score >= 60; // score > 60",
+                     "return score > 60 || score == 60;", "   "):
+            self.assertEqual(classify(code)[0], "Unknown")
+        no_item_grade = dict(item_id="q2", question_type="single_choice", student_answer="A")
+        self.assertEqual(client._classify_item(no_item_grade, "", 80, 100)[0], "Unknown")
+        formatted = classify('if (x >= 60) System.out.println("OK ");', "仅多一个空格")
+        self.assertEqual(formatted[2], "output_format_error")
+        self.assertNotEqual(_determine_mastery_tier(
+            counts={"Bad": 1}, by_difficulty={"basic": {"Bad": 1}},
+            concept_errors=[{"error_category": formatted[1]}]), "weak_foundation")
 
     def test_enum_normalization_compatibility(self):
         """验证三方对接协议枚举双向映射一致。"""
@@ -385,11 +467,24 @@ class MixedProfilingV2Tests(unittest.TestCase):
             st_v4_teacher = _run_coro(self.business.learning_state(self.db, self.teacher_actor, 7, 101))
             self.assertEqual(st_v4_teacher["version"], 4)
             self.assertEqual(st_v4_teacher["trigger_type"], "rebuild")
+            row = self.db.profile_versions[-1]
+            frozen = ri.load_frozen_json(self.input_store, row["research_fields"]["recommendation_input"]["profile_sha256"])
+            self.assertEqual(frozen["profile_version_id"], row["id"])
+            self.assertEqual(frozen["version"], row["version"])
+            self.assertNotIn("affect_and_motivation", frozen["profile_dimensions"])
+            self.assertNotIn(sr_payload["note_text"], json.dumps(frozen, ensure_ascii=False))
             aff = st_v4_teacher["profile_dimensions"]["affect_and_motivation"]
             self.assertEqual(aff["status"], "observed")
             self.assertEqual(aff["latest_self_report"]["emotion_state"], "confident")
             self.assertEqual(aff["latest_self_report"]["evidence_id"], sr_res["evidence_id"])
             self.assertTrue(any(e["id"] == sr_res["evidence_id"] and e["source_type"] == "observation" for e in st_v4_teacher["evidence"]))
+
+            restricted, _ = _load_business_module(lambda: False)
+            limited = _run_coro(restricted.learning_state(self.db, self.teacher_actor, 7, 101))
+            self.assertEqual(limited["self_reports"], [])
+            self.assertEqual(limited["profile_dimensions"], {})
+            self.assertNotIn(sr_res["evidence_id"], json.dumps(limited))
+            self.assertNotIn(sr_payload["note_text"], json.dumps(limited, ensure_ascii=False))
 
             # 学生端视角严格脱敏：有 overview，但无内部 evidence / evidence_id
             st_v4_student = _run_coro(self.business.learning_state(self.db, self.student_actor, 7, 101))
@@ -490,6 +585,8 @@ class MixedProfilingV2Tests(unittest.TestCase):
 
             self.assertEqual(st_a["profile_dimensions"]["knowledge_mastery"]["mastery_tier"], "weak_foundation")
             self.assertEqual(st_b["profile_dimensions"]["knowledge_mastery"]["mastery_tier"], "needs_consolidation")
+            self.assertTrue(all(item["grade_revision_id"] == g_b["id"] for item in st_b["observations"]))
+            self.assertEqual(st_c["profile_dimensions"]["long_term_performance"]["overall_trend"], "first_round")
             self.assertEqual(st_c["profile_dimensions"]["knowledge_mastery"]["mastery_tier"], "stable_basic")
 
             # 验证学生 B 的落盘交接快照可直接被 recommendation_input 读取

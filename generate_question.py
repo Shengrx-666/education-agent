@@ -38,6 +38,8 @@ def main():
     parser.add_argument('--max-calls', type=int, choices=range(1, 9), default=8)
     parser.add_argument('--max-output-tokens', type=int, default=6000,
                         help='Generation/review output budget including reasoning; independent of profiling ZZZ_MAX_TOKENS')
+    parser.add_argument('--generation-budget', type=Path,
+                        help='Existing server-owned generation allowance (V2 only)')
     parser.add_argument('--stream-preview', action='store_true',
                         help='Stream model response chunks into the private draft preview')
     for option in ('execute', 'resume', 'status', 'trace'):
@@ -108,6 +110,8 @@ def main():
         'model': client.model, 'stage_models': client.stage_models, 'url': client.url, 'max_tokens': client.max_tokens, 'timeout': client.timeout,
         'max_content_revisions': 1, 'execution_policy': 'separate_explicit_approval',
         'implementation_sha256': {str(p.relative_to(base)): hashlib.sha256(p.read_bytes()).hexdigest() for p in code}}
+    if args.generation_budget:
+        identity['generation_budget'] = str(args.generation_budget.resolve())
     with RunStore(args.output, identity, limit, resume=args.resume, secret=client.key) as store:
         transport = send_chat
         if args.stream_preview:
@@ -122,6 +126,9 @@ def main():
                 finally:
                     preview.flush()
 
+        if args.generation_budget:
+            from generation.budget import GenerationBudget
+            transport = GenerationBudget(args.generation_budget).wrap(transport)
         client.transport = RecordedTransport(store, transport); client.event_sink = store.api_event
         atomic_json(args.output/'manifest.json', {'schema': 'generation-run-v1', 'identity': identity, 'request_limit': limit})
         result = run_generation(store, client, req, skill_selection=skills)

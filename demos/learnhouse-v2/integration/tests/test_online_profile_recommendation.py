@@ -257,46 +257,85 @@ class OnlineProfileRecommendationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(all(x['status']=='succeeded' and x['budget_limit']==x['budget_spent']==0 for x in jobs))
 
     async def test_v2_boundary_handoff(self):
-        import profiling_runner
-        freeze = profiling_runner.freeze_online_projection
-
-        def fixture(*args, **kwargs):
-            # 只补齐研究二的 V2 合成字段，保留真实版本、证据与交接流程。
-            handoff, fields = freeze(*args, **kwargs)
-            issue, = fields['exposed_issues']['items']
-            issue.update(item_id='q1',question_type='code_text',source_difficulty='medium',
-                         error_category='careless_mistake',error_subtype='boundary_omission')
-            fields['profile_dimensions'] = dict(status='observed',source='fixture',method_version='v2',
-                knowledge_mastery={'concepts':{'java.condition':dict(
-                    knowledge_point_id=issue['knowledge_point_id'],mastery_tier='needs_consolidation',
-                    evidence_ids=[issue['evidence_id']],by_question_type={'boolean':{'Good':1}})}},
-                short_term_state={'recent_error_subtypes':['boundary_omission']})
-            return handoff, fields
-
         first = await self.request(self.student, '/bindings/'+self.first_id)
         submission = await self.submit(first, 'class A { boolean pass(int x) { return x > 60; } }')
-        with patch.object(profiling_runner,'freeze_online_projection',fixture):
-            grade = await self.grade(submission,60)
+        grade = await self.grade(submission,60)
         profile = await self.check_profile(1,None,[grade],{'Bad':1})
         view = await self.recommend(profile,practice=True)
         item, = view['items']
         practice = item['practice']
         self.assertEqual((practice['strategy'],practice['difficulty']),('targeted','medium'))
         self.assertTrue(all(practice['match_relations'].values()))
-        source, = practice['sources']
-        self.assertEqual(source['error_subtype'],'boundary_omission')
-        self.assertEqual(source['evidence_id'],profile['evidence_manifest'][0]['evidence_id'])
+        self.assertNotIn('sources', practice)
+        self.assertNotIn('evidence_id', json.dumps(view))
+        source = profile['evidence_manifest'][0]
         path = '/evidence/'+source['evidence_id']+'/content'
-        self.assertEqual((await self.request(self.student,path))['submission_id'],submission)
+        self.assertEqual((await self.request(self.teacher,path))['submission_id'],submission)
+        self.actor = self.student
+        self.assertEqual((await self.client.get(path)).status_code,403)
         async with self.sessions() as db:
             row = await self.b.one(db, """SELECT r.provenance,i.evidence_id FROM ea.recommendation_version r
                 JOIN ea.recommendation_item i ON i.recommendation_version_id=r.id WHERE r.id=:id""",id=view['id'])
             self.assertEqual(row['provenance'],profile['provenance'])
             self.assertEqual(str(row['evidence_id']),source['evidence_id'])
         await self.grade(submission,100,grade)
-        self.actor = self.student
+        self.actor = self.teacher
         self.assertEqual((await self.client.get(path)).status_code,409)
+        self.actor = self.student
+        self.assertEqual((await self.client.get(path)).status_code,403)
         self.assertEqual((await self.client.get(item['open_api_path'])).status_code,409)
+
+    async def test_self_report_receipt_is_private_and_does_not_erase_practice(self):
+        from jsonschema import Draft202012Validator
+        first = await self.request(self.student, '/bindings/'+self.first_id)
+        sub = await self.submit(first, 'class A { boolean pass(int x) { return x > 60; } }')
+        grade = await self.grade(sub, 60)
+        profile = await self.check_profile(1, None, [grade], {'Bad':1})
+        original = await self.recommend(profile, practice=True)
+        path = '/courses/10/self-reports'
+        data = dict(emotion_state='confused', learning_goal='fix_errors',
+                    self_perceived_difficulty='hard', submission_id=sub, note_text='再练习临界值')
+        key = str(uuid4())
+        receipt = await self.request(self.student, path, data, etag='*', key=key)
+        self.assertNotIn('evidence_id', receipt)
+        self.assertEqual(receipt, await self.request(self.student, path, data, etag='*', key=key))
+        self.assertEqual(receipt['emotion_state'], 'confused')
+        schema = self.b.SCHEMAS
+        Draft202012Validator({**schema, '$ref':'#/components/schemas/SelfReportView'}).validate(receipt)
+        view = await self.request(self.student, self.base+'/recommendations')
+        self.assertEqual(view['id'], original['id'])
+        self.assertEqual(view['profile_version_id'], receipt['profile_version_id'])
+        await self.request(self.student, original['items'][0]['open_api_path'])
+        self.actor = self.teacher
+        response = await self.client.post(path, json=data, headers={'Idempotency-Key': str(uuid4())})
+        self.assertEqual(response.status_code, 403)
+
+    async def test_regrade_preserves_or_reselects_without_another_model_request(self):
+        first = await self.request(self.student, '/bindings/'+self.first_id)
+        sub = await self.submit(first, 'class A { boolean pass(int x) { return x > 60; } }')
+        grade = await self.grade(sub, 60)
+        profile = await self.check_profile(1, None, [grade], {'Bad':1})
+        original = await self.recommend(profile, practice=True)
+        path = original['items'][0]['open_api_path']
+        same = await self.grade(sub, 60, grade)
+        view = await self.request(self.student, self.base+'/recommendations')
+        self.assertEqual(view['id'], original['id'])
+        self.assertNotEqual(view['profile_version_id'], original['profile_version_id'])
+        self.assertEqual(view['items'][0]['open_api_path'], path)
+        await self.request(self.student, path)
+
+        corrected = await self.grade(sub, 65, same)
+        newer = await self.request(self.student, self.base+'/recommendations')
+        self.assertNotEqual(newer['id'], original['id'])
+        self.assertEqual(newer['strategy'], 'course_rule')
+        self.assertNotIn('evidence_id', json.dumps(newer))
+        self.assertEqual((await self.client.get(path)).status_code, 409)
+        replacement = newer['items'][0]['open_api_path']
+        await self.request(self.student, replacement)
+        await self.grade(sub, 100, corrected)
+        resolved = await self.request(self.student, self.base+'/recommendations')
+        self.assertFalse(any(p.get('practice', {}).get('strategy') == 'targeted' for p in resolved['items']))
+        self.assertEqual((await self.client.get(replacement)).status_code, 409)
 
     async def test_two_java_submissions_and_correction(self):
         from src.education.recommendation_grades import next_profile_job

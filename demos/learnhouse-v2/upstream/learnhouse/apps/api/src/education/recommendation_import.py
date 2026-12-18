@@ -300,7 +300,7 @@ def _stale_view(view, code, reason, **details):
     stale = {**view, 'state': 'stale', 'reason': reason, 'items': [], 'invalidation': invalidation}
     stale.pop('evidence_refs', None)
     stale['evidence_citations'] = []
-    stale['reasoning'] = {**view['reasoning'], 'display_reason': reason, 'status': 'stale'}
+    stale['reasoning'] = {**view.get('reasoning', {}), 'display_reason': reason, 'status': 'stale'}
     return stale
 
 
@@ -368,9 +368,96 @@ async def teacher_trace(db, actor, profile, visible_ids):
     return None
 
 
+async def same_grade_inputs(db, profile, original_id):
+    """Keep an earlier choice only when all grading inputs and diagnoses are still equivalent."""
+    if profile.get('trigger_type') not in ('grade_corrected', 'rebuild'):
+        return False
+    if profile['trigger_type'] == 'rebuild' and not str(profile.get('trigger_event_key')).startswith('self_report:'):
+        return False
+    if profile.get('method_kind') not in ('rule_statistics', 'research_prototype'):
+        return False
+    original = await b.one(db, """SELECT evidence_manifest,research_fields FROM ea.profile_version
+        WHERE id=:id AND org_id=:org AND course_id=:course AND student_id=:student
+          AND method_kind=:kind AND method_version=:method AND provenance=:source""",
+        id=original_id, org=profile['org_id'], course=profile['course_id'], student=profile['student_id'],
+        kind=profile['method_kind'], method=profile['method_version'], source=profile['provenance'])
+    if not original:
+        return False
+    if profile['method_kind'] == 'research_prototype':
+        def diagnostics(row):
+            fields = row.get('research_fields') or {}
+            issues = fields.get('exposed_issues') or []
+            issues = issues if isinstance(issues, list) else issues.get('items', [])
+            dimensions = fields.get('profile_dimensions') or {}
+            mastery = dimensions.get('items', dimensions).get('knowledge_mastery', {}).get('concepts', {})
+            return (sorted(tuple(str(x.get(k) or '') for k in
+                    ('submission_id','concept_code','item_id','status','error_category','error_subtype','error_type'))
+                    for x in issues), {k:v.get('mastery_tier') for k,v in mastery.items()})
+        if diagnostics(original) != diagnostics(profile):
+            return False
+    before, after = ({str(e['evidence_id']) for e in p['evidence_manifest']} for p in (original, profile))
+    if not before or not after:
+        return False
+    # Voluntary self-reports do not diagnose subject mastery. Ignore only verified
+    # self-reports, never drop a revoked note or an unrecognised evidence source.
+    if profile['method_kind'] == 'research_prototype':
+        reports = await b.rows(db, """SELECT id FROM ea.evidence_event
+            WHERE org_id=:org AND course_id=:course AND student_id=:student
+              AND source_type='observation' AND judgment_source='self_report'
+              AND note_permission_id IS NULL AND id=ANY(CAST(:ids AS uuid[]))""",
+            org=profile['org_id'], course=profile['course_id'], student=profile['student_id'], ids=sorted(before | after))
+        sr_ids = {str(row['id']) for row in reports}
+        before, after = before - sr_ids, after - sr_ids
+    if not before or len(before) != len(after):
+        return False
+    rows = await b.rows(db, """SELECT e.id,g.submission_id,e.knowledge_point_id,e.provenance,e.judgment_source,e.summary
+        FROM ea.evidence_event e JOIN ea.grade_revision g ON g.id=e.grade_revision_id
+        WHERE e.org_id=:org AND e.course_id=:course AND e.student_id=:student
+          AND e.source_type='effective_grade' AND e.note_permission_id IS NULL AND e.id=ANY(CAST(:ids AS uuid[]))""",
+        org=profile['org_id'], course=profile['course_id'], student=profile['student_id'], ids=sorted(before | after))
+    if len(rows) != len(before | after):
+        return False
+    def grade_inputs(ids):
+        return {(r['submission_id'], r['knowledge_point_id']): (r['provenance'], r['judgment_source'], r['summary'])
+                for r in rows if str(r['id']) in ids}
+
+    old_inputs, new_inputs = grade_inputs(before), grade_inputs(after)
+    return len(old_inputs) == len(before) and old_inputs == new_inputs
+
+
+async def _profile_practice(db, actor, profile, current, points, version):
+    """A local rule can bridge regrading without silently spending a second model budget."""
+    from recommendation.profile_handoff import apply_profile
+    from src.education.recommendation_candidates import resolve_practice_sequence
+
+    course, student = profile['course_id'], profile['student_id']
+    records, live = await evidence_scope(db, profile)
+    if set(live) != {str(e['evidence_id']) for e in profile['evidence_manifest']}:
+        return None
+    codes = [p['code'] for p in points]
+    plan = dict(schema='practice-needs-v1', student_id=str(student), profile_version_id=str(profile['id']),
+                decision='recommend', needs=[dict(concept_id=code) for code in codes])
+    apply_profile(plan, profile, set(records))
+    if not all(need.get('v2') for need in plan['needs']):
+        return None
+    sequence = await resolve_practice_sequence(db, actor, course, plan)
+    pins = sequence.pop('items')
+    for pin in pins:
+        pin['knowledge_point_ids'] = {pin['concept_id']: pin['knowledge_point_id']}
+        pin['reason'] = _practice_reason(pin)
+    snap = dict(resources=pins, practice_plan=plan, practice_sequence=sequence,
+                student_id=student, course_id=course)
+    view = dict(id=str(current['id']), course_id=course, student_id=student, items=[],
+                profile_version_id=str(profile['id']), profile_version=profile['version'],
+                method_version='profile-observation-practice-v1', strategy='course_rule',
+                reason='根据最近一次有效作答，为你匹配了以下练习。' if pins else '当前题库暂无匹配的练习。',
+                etag=b.etag(current['id']))
+    return await _read_sequence(db, actor, profile, snap, view, lock=version is not None)
+
+
 async def graded_item_practice(db, actor, profile, version=None):
     """Select available course exercises from the latest effective per-question marks."""
-    if profile and (profile_blocked(profile) or (profile.get('research_fields') or {}).get('profile_dimensions')):
+    if profile and profile_blocked(profile):
         return None
     if not profile or profile.get('method_kind') not in ('rule_statistics', 'research_prototype') or profile.get('trigger_type') not in {'grade_corrected', 'grade_effective'}:
         return None
@@ -384,15 +471,24 @@ async def graded_item_practice(db, actor, profile, version=None):
     research = profile['method_kind'] == 'research_prototype'
     if research:
         points = await observed_practice_points(db, profile)
+        if points and (profile.get('research_fields') or {}).get('profile_dimensions'):
+            return await _profile_practice(db, actor, profile, current, points, version)
     else:
-        points = await b.rows(db, """SELECT DISTINCT k.code,k.label FROM ea.evidence_event e
-        JOIN ea.knowledge_point k ON k.id=e.knowledge_point_id
-        WHERE e.org_id=:org AND e.course_id=:course AND e.student_id=:student AND e.grade_revision_id=:grade
-          AND e.source_type='effective_grade' AND e.note_permission_id IS NULL
-          AND NOT EXISTS (SELECT 1 FROM ea.grade_revision g WHERE g.supersedes_id=e.grade_revision_id)
-          AND EXISTS (SELECT 1 FROM jsonb_array_elements(e.summary->'item_scores') item
-              WHERE (item->>'score')::numeric < (item->>'maximum_score')::numeric)
-        ORDER BY k.code,k.label""", org=actor.org_id, course=course, student=student, grade=profile['trigger_grade_id'])
+        points = await b.rows(db, """
+            WITH latest AS (
+                SELECT DISTINCT ON (k.code) k.code,k.label,e.summary
+                FROM ea.evidence_event e JOIN ea.knowledge_point k ON k.id=e.knowledge_point_id
+                JOIN ea.grade_revision g ON g.id=e.grade_revision_id
+                JOIN ea.submission s ON s.id=g.submission_id
+                WHERE e.org_id=:org AND e.course_id=:course AND e.student_id=:student
+                  AND e.source_type='effective_grade' AND e.note_permission_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM ea.grade_revision n WHERE n.supersedes_id=g.id)
+                ORDER BY k.code,s.accepted_at DESC,s.id DESC
+            )
+            SELECT code,label FROM latest
+            WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(summary->'item_scores') item
+                 WHERE (item->>'score')::numeric < (item->>'maximum_score')::numeric)
+            ORDER BY code,label""", org=actor.org_id, course=course, student=student)
     matches = {}
     labels = []
     for point in points:
@@ -433,9 +529,15 @@ async def read_decision(db, actor, course, student, version=None):
             '生成本推荐的画像当前不可用，请等待画像和推荐更新。',
         )
     changed = str(decision['profile_version_id']) != str(profile['id'])
-    if changed:
-        # 同分改批也会改变证据版本，不可将旧决定迁移到新画像。
-        if version is None and profile.get('method_kind') == 'rule_statistics':
+    if changed and await same_grade_inputs(db, profile, decision['profile_version_id']):
+        # Preserve the frozen decision in storage. Revalidate its pinned resource IDs
+        # against today's enrolment, publication, attempt history and live evidence.
+        view.update(profile_version_id=str(profile['id']), profile_version=profile['version'])
+        view['reason'] = '已核对最新学习记录，原练习仍适合继续学习。'
+        for key in ('evidence_refs', 'evidence_citations', 'evidence_count', 'research_reason', 'reasoning', 'version_context'):
+            view.pop(key, None)
+    elif changed:
+        if version is None:
             fallback = await graded_item_practice(db, actor, profile)
             if fallback:
                 return fallback
@@ -539,11 +641,7 @@ async def _read_sequence(db, actor, profile, snap, view, *, lock):
         # 只向学生传递可读摘要，原始引用和模型文本保留在审计快照。
         detail = {k: pin[k] for k in ('item_id','rank','primary','type','difficulty','concept_id',
                                       'learning_goal','match_relations','reason','strategy')}
-        if pin.get('event_ids'):
-            detail['sources'] = pin.get('source_items') or [
-                {'evidence_id': eid} for eid in pin.get('grade_event_ids', [])]
-        detail.update(position=pos, evidence_count=len(pin.get('event_ids', pin['evidence_ids'])),
-                      observed_at=pin.get('observed_at', []))
+        detail['position'] = pos
         path = f"/courses/{course}/students/{student}/recommendations/{view['id']}/exercises/{binding}"
         view['items'].append({**item, 'practice': detail, 'open_api_path': f"{path}?rank={pin['rank']}"})
 

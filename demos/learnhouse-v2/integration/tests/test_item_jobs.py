@@ -42,3 +42,34 @@ class ItemJobs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[0]["status"], "unknown")
         with self.assertRaises(ValueError):
             retry_rows(rows, 1)
+
+    async def test_shared_budget_stops_remaining_items_and_retry_only_sends_selected_one(self):
+        from generation.budget import EXHAUSTED
+        rows = progress(dict(kind="exercise", difficulty="standard", sections=[
+            dict(type="boolean", count=4, points=5)]))
+        called = []
+        async def save():
+            pass
+        async def generate(index, prior):
+            called.append(index)
+            if index == 1:
+                raise CandidateError(EXHAUSTED)
+            return CandidateVersion({"questions":[{"prompt":"甲乙丙丁"[index]}]}, {}, "hash", {})
+        self.assertIsNone(await collect(rows, generate, save))
+        self.assertEqual(called, [0, 1])
+        self.assertEqual(rows[2]["error"], "GENERATION_NOT_ATTEMPTED")
+        self.assertIsNone(await collect(retry_rows(rows, 3), generate, save))
+        self.assertEqual(called, [0, 1, 2])
+
+    async def test_unknown_cost_blocks_all_remaining_items_and_retry(self):
+        rows = progress(dict(kind="exercise", difficulty="standard", sections=[
+            dict(type="boolean", count=3, points=5)]))
+        async def save():
+            pass
+        async def uncertain(index, prior):
+            self.assertEqual(index, 0)
+            raise CandidateError("GENERATION_COST_UNKNOWN")
+        self.assertIsNone(await collect(rows, uncertain, save))
+        self.assertEqual(rows[0]["status"], "unknown")
+        with self.assertRaises(ValueError):
+            retry_rows(rows, 2)

@@ -253,7 +253,7 @@ def assemble_assessment(plan, versions: list[CandidateVersion], targets: dict) -
 
 
 def run_real_candidate(storage, active, *, actor_id, course_id, job_id, snapshot,
-                       targets, source_id, source_hash, env_file, max_calls):
+                       targets, source_id, source_hash, env_file, max_calls, generation_budget=None):
     principal = Principal(actor_id, course_id, frozenset({snapshot.student_id}) if snapshot.student_id is not None else frozenset(),
                           frozenset(targets), frozenset({"generate"}))
     job = JobContext(job_id, job_id, 0, 1)
@@ -263,7 +263,7 @@ def run_real_candidate(storage, active, *, actor_id, course_id, job_id, snapshot
     try:
         adapter = ResearchAdapter(storage, lambda *_: CurrentContext(0, 1, active()),
                                   repository=REPOSITORY, interpreter=Path(sys.executable), env_file=env_file,
-                                  stream_generation=True)
+                                  stream_generation=True, generation_budget=generation_budget)
         result = adapter.run("generate", principal, snapshot, job, mode="execute",
                              max_calls=max_calls, authorization=authorization)
         if result.status == "unknown":

@@ -18,8 +18,10 @@ class MixedBank(qa.SingleUserDatabase):
     async def rows(self, db, sql, **params):
         rows = await super().rows(db, sql, **params)
         for row in rows:
-            if isinstance(row.get('due_at'), str):
-                row['due_at'] = datetime.fromisoformat(row['due_at'])
+            # pgserver's JSON bridge serializes both timestamps. Match the real driver.
+            for key in ('due_at', 'checked_at'):
+                if isinstance(row.get(key), str):
+                    row[key] = datetime.fromisoformat(row[key])
         return rows
 
 

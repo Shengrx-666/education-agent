@@ -35,7 +35,7 @@ def visible_content(content, actor, *, attempted=False):
         if not attempted and (plan.get('kind') == 'exam' or plan.get('duration_minutes')):
             return {**visible, 'body_text': '', 'questions': []}
         if 'questions' in content:
-            visible['questions'] = [{k:v for k,v in q.items() if k != 'source_locator'}
+            visible['questions'] = [{k:v for k,v in q.items() if k not in ('source_locator', 'error_tags', 'error_subtype')}
                                     for q in content['questions']]
         return visible
     return content
@@ -401,6 +401,15 @@ async def get_binding(db,actor,binding_id):
                 if exc.status_code!=403:raise
                 result['question_content']={}
                 result['content_access']='withdrawn'
+        if settings.get('exam') or b['content'].get('assessment', {}).get('kind') == 'exam':
+            publication = await one(db, """SELECT id,action FROM ea.publication_event
+                WHERE org_id=:org AND course_id=:course AND resource_version_id=:version AND usergroup_id=:group_id
+                ORDER BY event_no DESC LIMIT 1""", org=actor.org_id, course=b['course_id'],
+                version=b['resource_version_id'], group_id=b['usergroup_id'])
+            if (not publication or publication['action'] != 'publish'
+                    or publication['id'] != b['publication_event_id'] or b['status'] != 'assigned'):
+                result['question_content'] = {}
+                result['content_access'] = 'withdrawn'
         sub=await rows(db,'SELECT s.id FROM ea.submission s JOIN ea.attempt a ON a.id=s.attempt_id WHERE a.binding_id=:b AND s.student_id=:u ORDER BY accepted_at',b=binding_id,u=actor.user_id)
         result['own_submission_ids']=[s['id'] for s in sub]
         if result.get('content_access')=='withdrawn':pass
@@ -518,7 +527,7 @@ async def learning_state(db,actor,course_id,student_id):
     if p and actor.role=='teacher':
         ids=[e['evidence_id'] for e in p['evidence_manifest']]
         for eid in ids:
-            evidence.append(await one(db,'SELECT id,knowledge_point_id,source_type,provenance,judgment_source,summary,observed_at,grade_revision_id FROM ea.evidence_event WHERE id=:id AND org_id=:org AND student_id=:student',id=eid,org=actor.org_id,student=student_id))
+            evidence.append(await one(db,'SELECT id,knowledge_point_id,source_type,provenance,judgment_source,summary,observed_at,grade_revision_id FROM ea.evidence_event WHERE id=:id AND org_id=:org AND student_id=:student AND course_id=:course',id=eid,org=actor.org_id,student=student_id,course=course_id))
     access='allowed'
     if actor.role=='teacher':
         try:await require_course(db,actor,course_id,action='evidence.read',student_id=student_id)
@@ -526,6 +535,7 @@ async def learning_state(db,actor,course_id,student_id):
             if exc.status_code!=403:raise
             access='restricted'
     self_reports=[]
+    evidence = [e for e in evidence if e and (access == 'allowed' or e.get('judgment_source') != 'self_report')]
     for item in evidence:
         summary = item['summary']
         if item.get('source_type') == 'observation' and item.get('judgment_source') == 'self_report':
@@ -540,8 +550,6 @@ async def learning_state(db,actor,course_id,student_id):
                     'observed_at': item['observed_at'],
                     **summary,
                 })
-            else:
-                item['summary_text'] = f"学生主动反馈 · 情绪[{emo}] · 动机[{goal}]（自述受限）"
             item['content_access'] = access
             continue
         if access == 'allowed':
@@ -576,6 +584,7 @@ async def learning_state(db,actor,course_id,student_id):
         can_read = can_read and len(evidence) == len(p['evidence_manifest']) and bool(allowed_grades)
         if not can_read:
             states = {}
+            evidence = [e for e in evidence if e.get('judgment_source') != 'self_report']
         elif mode in ('fixture', 'model'):
             from src.education.recommendation_import import teacher_trace
             trace = await teacher_trace(db, actor, p, {str(e['id']) for e in evidence})
@@ -628,12 +637,15 @@ async def recommendations(db,actor,course_id,student_id):
     items=[]
     if r:
         # 课程规则回退也不能把试卷作为日常练习。
-        for item in await rows(db, """SELECT i.*,b.assignment_id,a.title
+        for item in await rows(db, """SELECT i.id,i.rank,i.knowledge_point_id,i.resource_version_id,
+                       i.binding_id,i.recipient_id,i.reason,i.evidence_id,b.assignment_id,a.title
                 FROM ea.recommendation_item i
                 LEFT JOIN ea.assignment_binding b ON b.id=i.binding_id
                 LEFT JOIN public.assignment a ON a.id=b.assignment_id
                 JOIN ea.resource_version v ON v.id=COALESCE(b.resource_version_id,i.resource_version_id)
                 WHERE recommendation_version_id=:id
+                  AND (v.content->'assessment'->>'kind') IS DISTINCT FROM 'exam'
+                  AND (v.source_manifest->'assessment'->>'kind') IS DISTINCT FROM 'exam'
                   AND COALESCE(v.source_manifest->>'resource_kind','exercise')='exercise'
                   AND COALESCE(v.source_manifest->>'resource_purpose','practice')='practice'
                   AND COALESCE(v.content->>'resource_purpose','practice')='practice'
@@ -646,7 +658,8 @@ async def recommendations(db,actor,course_id,student_id):
                 current=await one(db,'SELECT action FROM ea.publication_event WHERE resource_version_id=:v AND usergroup_id=:g ORDER BY event_no DESC LIMIT 1',v=b['resource_version_id'],g=b['usergroup_id'])
                 if not current or current['action']!='publish':continue
                 item['title'] = b['title']
-            if actor.role == 'student':
+            if actor.role != 'teacher' or not any(
+                    str(e['id']) == str(item['evidence_id']) for e in state.get('evidence', [])):
                 item.pop('evidence_id', None)
             items.append(item)
     return clean({'id':r['id'] if r else None,'course_id':course_id,'student_id':student_id,'profile_version_id':state['profile_version_id'],'method_version':r['method_version'] if r else None,'strategy':'course_rule' if r else 'none','state':'ready' if items else 'no_content','reason':r['reason'] if r else '完成一次作答并形成有效成绩后生成下一步课程任务建议','items':items,'etag':etag(str(r['id']) if r else '0')})
@@ -729,8 +742,7 @@ async def project_grade(db,actor,submission,grade):
 
     ev=await rows(db,'SELECT e.id,e.knowledge_point_id,e.summary,e.grade_revision_id,e.provenance,e.observed_at,g.submission_id,g.evaluation_id,g.revision,g.reason grade_reason,g.effective_at grade_effective_at FROM ea.evidence_event e JOIN ea.grade_revision g ON g.id=e.grade_revision_id JOIN ea.submission sub ON sub.id=g.submission_id WHERE e.org_id=:org AND e.course_id=:course AND e.student_id=:student AND NOT EXISTS (SELECT 1 FROM ea.grade_revision next WHERE next.supersedes_id=g.id) ORDER BY sub.accepted_at,sub.id,e.id',org=org,course=course,student=student)
     sr_rows=await rows(db,"SELECT id,knowledge_point_id,provenance,summary,observed_at FROM ea.evidence_event WHERE org_id=:org AND course_id=:course AND student_id=:student AND source_type='observation' AND judgment_source='self_report' ORDER BY created_at",org=org,course=course,student=student)
-    if submission['provenance'] == 'real':
-        sr_rows = [sr for sr in sr_rows if sr.get('provenance') == 'real']
+    sr_rows = [sr for sr in sr_rows if sr.get('provenance') == submission['provenance']]
     previous=await one(db,'SELECT id,version,method_kind,research_fields FROM ea.profile_version WHERE org_id=:org AND course_id=:course AND student_id=:student ORDER BY version DESC LIMIT 1 FOR UPDATE',org=org,course=course,student=student)
 
     # 判断是否启用了在线研究画像（fixture 联调或已配置私有模型 env_file；显式开启 EA_PROFILING_ALLOW_DEMO_MODEL=1 时允许在本地 Demo 课调用真实 DeepSeek）
@@ -865,7 +877,9 @@ async def project_grade(db,actor,submission,grade):
             mode = 'fixture' if fixture_on else 'model'
             prior_rf = (previous.get('research_fields') or {}) if (previous and previous['method_kind'] == 'research_prototype') else None
             prior_mode = (prior_rf or {}).get('profiling_mode', {}).get('mode')
-            rebuild = (grade['revision'] > 1 or prior_mode != mode)
+            # Each immutable grade revision has its own cache key. Reuse unaffected
+            # submissions, then recompute the timeline from the current grades only.
+            rebuild = prior_mode != mode
             try:
                 storage_dir = _profiling_storage_dir(org, course, student)
                 research_proj = run_mixed_online_profiling(
@@ -922,7 +936,7 @@ async def project_grade(db,actor,submission,grade):
 
     await execute(db,"INSERT INTO ea.task_run(id,org_id,course_id,requested_by,operation,idempotency_key,input_hash,input_refs,result_refs,status,attempt_count,max_attempts,completed_at) VALUES(:id,:org,:course,:actor,:op,:key,:hash,CAST(:input AS jsonb),CAST(:result AS jsonb),'succeeded',1,1,now())",id=task,org=org,course=course,actor=actor.service_id,op=task_op,key=event_key,hash=digest(manifest),input=canonical({'grade_revision_id':grade['id'],'method_kind':method_kind}),result=canonical({'profile_version_id':profile}))
     await execute(db,"INSERT INTO ea.profile_version(id,org_id,course_id,student_id,version,previous_version_id,trigger_type,trigger_event_key,trigger_grade_id,task_id,method_kind,capability_status,method_version,provenance,evidence_manifest,states,research_fields,input_hash) VALUES(:id,:org,:course,:student,:version,:previous,:trigger,:key,:grade,:task,:mk,:cs,:mv,:prov,CAST(:evidence AS jsonb),CAST(:states AS jsonb),CAST(:rf AS jsonb),:hash)",id=profile,org=org,course=course,student=student,version=previous['version']+1 if previous else 1,previous=previous['id'] if previous else None,trigger='grade_corrected' if grade['revision']>1 else 'grade_effective',key=event_key,grade=grade['id'],task=task,mk=method_kind,cs=cap_status,mv=method_version,prov=prof_provenance,evidence=canonical(manifest),states=canonical(states),rf=research_fields_json,hash=digest({'manifest':manifest,'states':states,'method':method_version}))
-    next_binding=await one(db,"SELECT b.id,r.id recipient_id FROM ea.assignment_binding b JOIN ea.assignment_recipient r ON r.binding_id=b.id JOIN ea.resource_version v ON v.id=b.resource_version_id WHERE (v.content->'assessment'->>'kind') IS DISTINCT FROM 'exam' AND b.org_id=:org AND b.course_id=:course AND r.student_id=:student AND b.status='assigned' AND b.due_at>now() AND NOT EXISTS(SELECT 1 FROM ea.attempt a JOIN ea.submission s ON s.attempt_id=a.id WHERE a.recipient_id=r.id) ORDER BY b.due_at,b.created_at LIMIT 1",org=org,course=course,student=student)
+    next_binding=await one(db,"SELECT b.id,r.id recipient_id FROM ea.assignment_binding b JOIN ea.assignment_recipient r ON r.binding_id=b.id JOIN ea.resource_version v ON v.id=b.resource_version_id WHERE (v.content->'assessment'->>'kind') IS DISTINCT FROM 'exam' AND (v.source_manifest->'assessment'->>'kind') IS DISTINCT FROM 'exam' AND COALESCE(v.source_manifest->>'resource_kind','exercise')='exercise' AND COALESCE(v.source_manifest->>'resource_purpose','practice')='practice' AND COALESCE(v.content->>'resource_purpose','practice')='practice' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v.content->'questions') q WHERE COALESCE(q->>'resource_purpose','practice')<>'practice') AND b.org_id=:org AND b.course_id=:course AND r.student_id=:student AND b.status='assigned' AND b.due_at>now() AND NOT EXISTS(SELECT 1 FROM ea.attempt a JOIN ea.submission s ON s.attempt_id=a.id WHERE a.recipient_id=r.id) ORDER BY b.due_at,b.created_at LIMIT 1",org=org,course=course,student=student)
     rec=str(uuid4());can_recommend=bool(next_binding and ev)
     await execute(db,"INSERT INTO ea.recommendation_version(id,org_id,course_id,student_id,profile_version_id,method_version,task_id,provenance,state,reason) VALUES(:id,:org,:course,:student,:profile,'course-deadline-rule-v1',:task,:prov,:state,:reason)",id=rec,org=org,course=course,student=student,profile=profile,task=task,prov=prof_provenance,state='ready' if can_recommend else 'no_content',reason='按课程待交任务及截止时间排序；此为课程规则，不是正式B推荐' if can_recommend else '当前没有新的待交任务，可查看反馈或申请订正')
     if can_recommend:
@@ -982,9 +996,16 @@ async def record_self_report(db,actor,course_id,data,event_key):
     if repo_root not in sys.path:
         sys.path.append(repo_root)
     from profiling.mixed_analyzer import EMOTION_LABELS, LEARNING_GOAL_LABELS, SelfReportRecord
-    from profiling_runner import refresh_self_report_in_research_fields
+    from profiling_runner import rebind_self_report_snapshot, refresh_self_report_in_research_fields
 
-    latest_sub = await one(db,'SELECT provenance FROM ea.submission WHERE org_id=:org AND course_id=:course AND student_id=:student ORDER BY accepted_at DESC LIMIT 1',org=org,course=course_id,student=student)
+    if data.get('submission_id'):
+        latest_sub = await one(db, """SELECT provenance FROM ea.submission WHERE org_id=:org AND course_id=:course
+            AND student_id=:student AND id=:submission""",
+            org=org, course=course_id, student=student, submission=data['submission_id'])
+        if latest_sub is None:
+            fail('SCOPE_DENIED', 403, '只能关联本人在当前课程的提交')
+    else:
+        latest_sub = await one(db,'SELECT provenance FROM ea.submission WHERE org_id=:org AND course_id=:course AND student_id=:student ORDER BY accepted_at DESC LIMIT 1',org=org,course=course_id,student=student)
     ev_prov = str(latest_sub['provenance']) if latest_sub and latest_sub.get('provenance') else 'demo'
 
     summary_obj = {
@@ -997,7 +1018,7 @@ async def record_self_report(db,actor,course_id,data,event_key):
         'submission_id': str(data['submission_id']) if data.get('submission_id') else None,
         'note_text': str(data.get('note_text') or '').strip(),
     }
-    src_key = 'self_report:' + str(event_key)
+    src_key = 'self_report:' + digest([org, course_id, student, str(event_key)])
     inserted = await one(
         db,
         "INSERT INTO ea.evidence_event(org_id,course_id,student_id,knowledge_point_id,source_type,provenance,judgment_source,source_event_key,summary,observed_at) VALUES(:org,:course,:student,:kp,'observation',:prov,'self_report',:key,CAST(:summary AS jsonb),now()) ON CONFLICT (org_id,source_event_key,knowledge_point_id) DO NOTHING RETURNING id,observed_at",
@@ -1010,18 +1031,25 @@ async def record_self_report(db,actor,course_id,data,event_key):
         summary=canonical(summary_obj),
     )
     if inserted is None:
-        inserted = must(await one(db,'SELECT id,observed_at FROM ea.evidence_event WHERE org_id=:org AND source_event_key=:key AND knowledge_point_id=:kp',org=org,key=src_key,kp=target_kp))
+        inserted = must(await one(db, """SELECT id,observed_at FROM ea.evidence_event
+            WHERE org_id=:org AND source_event_key=:key AND knowledge_point_id=:kp
+            AND course_id=:course AND student_id=:student
+            AND source_type='observation' AND judgment_source='self_report'""",
+            org=org, course=course_id, student=student, key=src_key, kp=target_kp))
 
     ev_id = str(inserted['id'])
     previous = await one(db,'SELECT * FROM ea.profile_version WHERE org_id=:org AND course_id=:course AND student_id=:student ORDER BY version DESC LIMIT 1 FOR UPDATE',org=org,course=course_id,student=student)
     new_profile_id = None
 
-    if previous and previous['method_kind'] == 'research_prototype':
+    if (previous and previous['method_kind'] == 'research_prototype'
+            and previous['provenance'] == ev_prov):
         existing_prof = await one(db,'SELECT id FROM ea.profile_version WHERE org_id=:org AND course_id=:course AND student_id=:student AND trigger_event_key=:key LIMIT 1',org=org,course=course_id,student=student,key=src_key)
         if existing_prof is None:
             sr_rows = await rows(db,"SELECT id,knowledge_point_id,provenance,summary,observed_at FROM ea.evidence_event WHERE org_id=:org AND course_id=:course AND student_id=:student AND source_type='observation' AND judgment_source='self_report' ORDER BY created_at",org=org,course=course_id,student=student)
             sr_objs = []
             for sr in sr_rows:
+                if sr.get('provenance') != ev_prov:
+                    continue
                 s_sum = sr.get('summary') or {}
                 obs_ts = sr.get('observed_at')
                 obs_iso = obs_ts.astimezone(timezone.utc).isoformat() if isinstance(obs_ts, datetime) else str(obs_ts or '')
@@ -1039,10 +1067,12 @@ async def record_self_report(db,actor,course_id,data,event_key):
             manifest = list(previous['evidence_manifest'])
             if not any(str(m.get('evidence_id')) == ev_id for m in manifest):
                 manifest.append({'evidence_id': ev_id})
-            prev_prov = previous['provenance']
-            new_prov = prev_prov if prev_prov == ev_prov else ('mixed' if prev_prov == 'real' and ev_prov != 'real' else prev_prov)
+            new_prov = ev_prov
             task_id = str(uuid4())
             new_profile_id = str(uuid4())
+            store = Path(os.getenv('EA_RECOMMENDATION_INPUT_STORE') or
+                         _profiling_storage_dir(org, course_id, student) / 'inputs').expanduser()
+            rebind_self_report_snapshot(updated_rf, previous, new_profile_id, store)
             await execute(db,"INSERT INTO ea.task_run(id,org_id,course_id,requested_by,operation,idempotency_key,input_hash,input_refs,result_refs,status,attempt_count,max_attempts,completed_at) VALUES(:id,:org,:course,:actor,'profile_update',:key,:hash,CAST(:input AS jsonb),CAST(:result AS jsonb),'succeeded',1,1,now())",id=task_id,org=org,course=course_id,actor=actor.service_id,key=src_key,hash=digest(manifest),input=canonical({'self_report_evidence_id':ev_id}),result=canonical({'profile_version_id':new_profile_id}))
             await execute(db,"INSERT INTO ea.profile_version(id,org_id,course_id,student_id,version,previous_version_id,trigger_type,trigger_event_key,trigger_grade_id,task_id,method_kind,capability_status,method_version,provenance,evidence_manifest,states,research_fields,input_hash) VALUES(:id,:org,:course,:student,:version,:previous,'rebuild',:key,NULL,:task,:mk,:cs,:mv,:prov,CAST(:evidence AS jsonb),CAST(:states AS jsonb),CAST(:rf AS jsonb),:hash)",id=new_profile_id,org=org,course=course_id,student=student,version=previous['version']+1,previous=previous['id'],key=src_key,task=task_id,mk=previous['method_kind'],cs=previous['capability_status'],mv=previous['method_version'],prov=new_prov,evidence=canonical(manifest),states=canonical(previous['states']),rf=canonical(updated_rf),hash=digest({'manifest':manifest,'states':previous['states'],'self_report':ev_id}))
         else:

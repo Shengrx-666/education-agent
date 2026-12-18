@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import asdict
 
 from generation.assessment import item_plan, is_duplicate
+from generation.budget import EXHAUSTED, NO_PRICE
 from generation_candidate import CandidateError, CandidateVersion
 
 
@@ -17,7 +18,8 @@ def public_rows(rows):
 
 def retry_rows(previous, number):
     rows = deepcopy(previous)
-    if not 1 <= number <= len(rows) or rows[number-1]["status"] != "failed":
+    if (not 1 <= number <= len(rows) or rows[number-1]["status"] != "failed"
+            or any(row["status"] not in ("succeeded", "failed") for row in rows)):
         raise ValueError("只能重试已明确失败的题目")
     rows[number-1].pop("error", None)
     rows[number-1]["status"] = "pending"
@@ -43,6 +45,12 @@ async def collect(rows, generate, save):
                 row.update(status="unknown", error=code)
             else:
                 row.update(status="failed", error=code)
+            if row["status"] == "unknown" or code in (EXHAUSTED, NO_PRICE):
+                for remaining in rows[index+1:]:
+                    if remaining["status"] == "pending":
+                        remaining.update(status="failed", error="GENERATION_NOT_ATTEMPTED")
+                await save()
+                return None
         await save()
     if all(r["status"] == "succeeded" for r in rows):
         return [CandidateVersion(**r["version"]) for r in rows]

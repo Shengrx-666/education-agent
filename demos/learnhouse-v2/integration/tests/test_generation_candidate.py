@@ -164,7 +164,10 @@ class GenerationCandidateTests(unittest.TestCase):
                 on_delta(serialized[30:])
             else:
                 self.assertIsNone(on_delta)
-            return {"choices": [{"finish_reason": "stop", "message": {"content": serialized}}]}
+            if assessment:
+                self.assertEqual(payload["stream_options"], {"include_usage": True})
+            return {"choices": [{"finish_reason": "stop", "message": {"content": serialized}}],
+                    "usage": {"prompt_tokens": 70, "completion_tokens": 30}}
 
         def run_cli(argv, **options):
             self.assertEqual(argv[argv.index("--max-calls") + 1], "4")
@@ -178,9 +181,17 @@ class GenerationCandidateTests(unittest.TestCase):
         kwargs = dict(actor_id="teacher", course_id="course", job_id="real-job", snapshot=snapshot,
                       targets=targets, source_id="source-v1", source_hash="source-sha",
                       env_file=config, max_calls=4)
+        if assessment:
+            from generation.budget import GenerationBudget
+            ledger = GenerationBudget.create(self.storage / "budget.sqlite3", 1,
+                ("https://offline.invalid/chat/completions", {"offline-model": ["1","2"]}))
+            kwargs["generation_budget"] = ledger.path
         with patch("research_adapter.subprocess.run", side_effect=run_cli) as cli:
             candidate = run_real_candidate(self.storage, lambda: True, **kwargs)
             self.assertEqual(run_real_candidate(self.storage, lambda: True, **kwargs), candidate)
+        if assessment:
+            # Draft + review + revision + review, without double-charging replay.
+            self.assertEqual(str(ledger.state()[0]), "0.00052")
         self.assertEqual(cli.call_count, 1)
         self.assertEqual(len(requests), 4)
         report_path = self.storage / "real-job" / "output" / "generation.json"

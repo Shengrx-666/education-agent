@@ -191,7 +191,8 @@ class ResearchAdapter:
                  *, env_file: Optional[Path] = None,
                  transport: Callable = subprocess_transport, fixture_transport: bool = False,
                  timeout_seconds: int = 600, repository: Path = REPOSITORY,
-                 interpreter: Path = INTERPRETER, stream_generation: bool = False):
+                 interpreter: Path = INTERPRETER, stream_generation: bool = False,
+                 generation_budget: Optional[Path] = None):
         """Constructor configuration belongs to deployment code, never a request.
 
         current_context must recheck current object permissions and version/epoch.
@@ -212,6 +213,10 @@ class ResearchAdapter:
         self.transport = transport
         self.fixture_transport = fixture_transport
         self.stream_generation = stream_generation
+        self.generation_budget = Path(generation_budget).resolve() if generation_budget else None
+        if self.generation_budget:
+            _require(self.generation_budget.is_file() and self.generation_budget.is_relative_to(self.storage),
+                     "INVALID_GENERATION_BUDGET")
         self.timeout = timeout_seconds
         source_files = [self.repository / name for name in SCRIPTS.values()]
         for module in ("profiling", "generation", "recommendation", "submissions"):
@@ -390,6 +395,8 @@ class ResearchAdapter:
         argv += ["--max-calls", str(calls if calls is not None else LIMITS[operation])]
         if mode == "execute":
             argv.append("--execute")
+            if operation == "generate" and self.generation_budget:
+                argv += ["--generation-budget", str(self.generation_budget)]
             if operation == "generate" and self.stream_generation:
                 argv.append("--stream-preview")
         return argv
@@ -456,6 +463,8 @@ class ResearchAdapter:
         identity = _digest([fingerprint, mode, str(self.interpreter), str(self.repository),
                             self.implementation, config_hash, self.timeout, self.fixture_transport])
         scope = _digest([principal.course_id, principal.actor_id, operation, job.idempotency_key])
+        if self.generation_budget:
+            identity = _digest([identity, str(self.generation_budget)])
         previous = self._reserve(job, scope, identity)
         if previous is not None:
             return previous

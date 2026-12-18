@@ -32,6 +32,18 @@ def select(plan,profile,resources=None):
 
 
 class HandoffTests(unittest.TestCase):
+    def test_latest_submission_wins_over_regraded_old_error(self):
+        plan, profile = inputs('stable_basic', 'boundary_omission')
+        fields = profile['research_fields']
+        dims = fields['profile_dimensions']
+        fields['profile_dimensions'] = {'items': dims}
+        profile['evidence_manifest'].append(dict(evidence_id='latest', record_id='new-record'))
+        dims['short_term_state']['evidence_ids'] = ['latest']
+        dims['knowledge_mastery']['concepts']['branch']['evidence_ids'].append('latest')
+        apply_profile(plan, profile, {'record', 'new-record'})
+        self.assertEqual(plan['needs'][0]['strategy'], 'extension')
+        self.assertEqual(plan['needs'][0]['recent_errors'], [])
+
     def test_foundation(self):
         result = select(*inputs('weak_foundation','concept_misconception'))
         self.assertEqual([i['type'] for i in result['items']],['boolean','single_choice'])

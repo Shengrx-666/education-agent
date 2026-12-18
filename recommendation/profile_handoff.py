@@ -27,7 +27,11 @@ def subtype(tag):
 
 def apply_profile(plan, profile, cited):
     fields = profile.get('research_fields') or {}
-    dims = fields.get('profile_dimensions') or {}
+    envelope = fields.get('profile_dimensions') or {}
+    # Persisted research fields wrap their payload. Early fixtures used the payload directly.
+    dims = envelope.get('items', envelope)
+    if not isinstance(dims, dict):
+        raise ValueError('画像维度结构无效')
     issues = fields.get('exposed_issues') or []
     if isinstance(issues, dict):
         issues = issues.get('items', [])
@@ -39,7 +43,6 @@ def apply_profile(plan, profile, cited):
                for e in profile['evidence_manifest']}
     mastery = dims.get('knowledge_mastery', {}).get('concepts', {})
     short = dims.get('short_term_state', {})
-    patterns = dims.get('error_patterns', {})
     long = dims.get('long_term_performance', {})
     for need in plan['needs']:
         code = need['concept_id']
@@ -67,28 +70,29 @@ def apply_profile(plan, profile, cited):
                              grade_id=(issue.get('effective_grade') or {}).get('grade_revision_id'),
                              submission_id=issue.get('submission_id'), binding_id=issue.get('binding_id'),
                              level=difficulty(issue.get('source_difficulty'))))
-        # 同一提交可含多个题型。先选近期问题，再按知识点校验原小题。
-        recent = [r for r in rows if r['event_id'] in short.get('evidence_ids', []) or
-                  r['submission_id'] in short.get('recent_submission_ids', [])]
-        active = recent or rows
-        weak = [r for r in active if CATEGORIES[r['error_type']] == 'knowledge_misunderstanding'
-                and r['level'] == 'basic']
-        boundary = [r for r in active if r['error_type'] == 'boundary_omission']
-        dominant = any(d.get('error_subtype') == 'boundary_omission' and code in d.get('concept_codes', [])
-                       and any(r['event_id'] in d.get('evidence_ids', []) for r in boundary)
-                       for d in patterns.get('dominant_subtypes', []))
-        objective = any(kinds.get(t, {}).get('Good', 0) for t in ('boolean','single_choice'))
+        # The recent window can contain two rounds. Its evidence_ids refer only to
+        # the most recent submission. A corrected earlier grade cannot resurrect its errors.
+        latest_ids = set(short.get('evidence_ids') or ())
+        latest_sub = (short.get('recent_submission_ids') or [None])[-1]
+        if latest_ids:
+            active = [r for r in rows if r['event_id'] in latest_ids]
+        elif latest_sub:
+            active = [r for r in rows if r['submission_id'] == latest_sub]
+        else:
+            active = rows
+        weak = [r for r in active if CATEGORIES[r['error_type']] == 'knowledge_misunderstanding']
+        boundary = [r for r in active if r['error_type'] == 'boundary_omission'
+                    and r['question_type'] == 'code_text']
+        trend = long.get('concept_trends', {}).get(code, long.get('overall_trend'))
+        correct = sum(group.get('Good', 0) for group in kinds.values())
         strategy, types, level = 'diagnostic', ['boolean','single_choice','short_answer'], 'basic'
-        if (tier == 'weak_foundation' and weak and basic.get('Bad',0) > 0
-                and patterns.get('by_category', {}).get('knowledge_misunderstanding',0) > 0):
+        if tier == 'weak_foundation' and weak:
             strategy, types, active = 'foundation', ['boolean','single_choice'], weak
-        elif (tier == 'needs_consolidation' and objective and boundary and
-              ('boundary_omission' in short.get('recent_error_subtypes', []) or dominant or recent)):
+        elif boundary and tier in ('needs_consolidation', 'weak_foundation'):
             strategy, types, level, active = 'targeted', ['code_text'], 'medium', boundary
-        elif (tier == 'stable_basic' and basic.get('Good',0) >= 2 and basic.get('Bad',0) == 0
-              and long.get('overall_trend') == 'stable_good' and refs
-              and not any(i.get('concept_code') == code and i.get('status') in ('Bad','bad')
-                          and difficulty(i.get('source_difficulty')) == 'basic' for i in issues)):
+        elif (tier == 'stable_basic' and refs and not active and not basic.get('Bad')
+              and (basic.get('Good', 0) >= 2 or correct >= 2)
+              and trend in ('first_round', 'stable_good', 'improving', None)):
             strategy, types, level, active = 'extension', ['code_text'], None, []
         elif active and all(CATEGORIES[r['error_type']] == 'format_or_syntax' for r in active):
             types, level = ['code_text'], None
@@ -97,5 +101,5 @@ def apply_profile(plan, profile, cited):
                     preferred_types=types, preferred_difficulty=level,
                     evidence_ids=list(dict.fromkeys(mapping[e] for e in events)),
                     event_ids=events, recent_errors=active, knowledge_point_id=kp,
-                    mastery_tier=tier, trend=long.get('concept_trends', {}).get(code, long.get('overall_trend')))
+                    mastery_tier=tier, trend=trend)
     return plan

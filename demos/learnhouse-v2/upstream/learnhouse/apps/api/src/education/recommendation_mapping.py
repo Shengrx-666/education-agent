@@ -116,6 +116,7 @@ async def resolve_exercises(db, actor, course_id, concept_ids, *, binding_id=Non
           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v.content->'questions') q
                           WHERE COALESCE(q->>'resource_purpose','practice') <> 'practice') AND v.processing_state='ready'
           AND (v.content->'assessment'->>'kind') IS DISTINCT FROM 'exam'
+          AND (v.source_manifest->'assessment'->>'kind') IS DISTINCT FROM 'exam'
           AND pub.action='publish' AND NOT EXISTS (
               SELECT 1 FROM ea.publication_event newer
               WHERE newer.resource_version_id=v.id AND newer.usergroup_id=ab.usergroup_id

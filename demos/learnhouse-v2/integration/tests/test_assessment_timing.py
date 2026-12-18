@@ -76,10 +76,12 @@ class AssessmentTimingTests(unittest.IsolatedAsyncioTestCase):
                   'max_attempts allow_review status criteria maximum_score').split()
         binding = dict.fromkeys(fields)
         binding.update(content=self.exam, checked_at=self.start, due_at=self.start + timedelta(hours=1),
+                       publication_event_id=77, status='assigned',
                        answer_release='after_due', rules_snapshot={},
                        restricted_content=dict(answers=[1], grading_notes='private'))
         self.scope['binding_row'].return_value = binding
-        self.scope['one'].return_value = dict(id=1)
+        self.scope['one'].side_effect = lambda _db, sql, **kw: (
+            dict(id=77, action='publish') if 'ea.publication_event' in sql else dict(id=1))
         for release, submitted, due, visible in [('after_due', True, False, False),
                                                 ('after_due', False, True, True),
                                                 ('after_submit', False, False, False),
@@ -91,3 +93,15 @@ class AssessmentTimingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual('answer_key' in result, visible)
             if visible:
                 self.assertEqual(result['answer_key'], dict(answers=[1], grading_notes=''))
+
+        # Withdrawing an exam must not release answers when the shared deadline passes,
+        # even if the student already started or submitted it.
+        binding['rules_snapshot']['answer_release'] = 'after_due'
+        binding['checked_at'] = binding['due_at']
+        for event in (None, dict(id=78, action='withdraw'), dict(id=79, action='publish')):
+            self.scope['one'].side_effect = [dict(id=1), event]
+            self.scope['rows'].side_effect = [[], [dict(id=5, created_at=self.start, grant_end=None)], [dict(id=1)]]
+            result = await self.scope['get_binding'](None, self.student, 1)
+            self.assertEqual(result['content_access'], 'withdrawn')
+            self.assertEqual(result['question_content'], {})
+            self.assertNotIn('answer_key', result)

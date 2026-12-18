@@ -5210,8 +5210,8 @@
     "/courses/{course_id}/students/{student_id}/learning-state": {
       "get": {
         "operationId": "getEducationLearningState",
-        "summary": "读取课程内画像与证据摘要",
-        "description": "学生本人或明确教师授权；管理员聚合权不能进个体接口；仅当前course；无证据unknown，无模型不假造研究结果。\n所有对象跨org/course/student关系都由服务端解析验证；客户端传入ID不能产生授权。",
+        "summary": "读取课程学习状态与授权范围内的画像",
+        "description": "学生仅查看本人的学习摘要。教师需具备 profile.read 权限，查看明细另需 evidence.read 和对应班级权限。",
         "tags": [
           "education"
         ],
@@ -5342,21 +5342,90 @@
           "S08",
           "T11"
         ],
-        "x-permissions": "owner or scoped profile.read",
+        "x-permissions": "student owner or teacher with scoped profile.read",
         "x-tables": [
           "ea.profile_version",
           "ea.evidence_event",
           "ea.task_run"
         ],
-        "x-transaction-preconditions": "学生本人或明确教师授权；管理员聚合权不能进个体接口；仅当前course；无证据unknown，无模型不假造研究结果。",
-        "x-implementation-status": "design_only"
+        "x-transaction-preconditions": "学生仅查看本人的学习摘要。教师需具备 profile.read 权限，查看明细另需 evidence.read 和对应班级权限。",
+        "x-implementation-status": "implemented",
+        "x-student-response-schema": {
+          "$ref": "#/components/schemas/StudentLearningStateView"
+        }
+      }
+    },
+    "/courses/{course_id}/self-reports": {
+      "post": {
+        "operationId": "createEducationSelfReport",
+        "summary": "学生提交学习感受与目标",
+        "description": "课程成员只可为本人提交。可选知识点必须属于本课程，关联作答必须属于本人及当前课程。未建立画像时先保存反馈，已有同来源研究画像时生成新版本。该操作不调用模型。",
+        "tags": ["education"],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "integer", "minimum": 1}
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {"type": "string", "minLength": 1, "maxLength": 120}
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfReportCreate"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "本人主动反馈的回执，同一请求重放返回原回执。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SelfReportView"}}}
+          },
+          "400": {
+            "description": "IDEMPOTENCY_KEY_REQUIRED。幂等键缺失或超长。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "401": {
+            "description": "登录已失效或未登录。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "403": {
+            "description": "SCOPE_DENIED。仅限本人在有权限的课程内操作。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "RESOURCE_NOT_FOUND。课程或知识点不存在。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "409": {
+            "description": "IDEMPOTENCY_CONFLICT。同一幂等键不能用于不同请求。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "422": {
+            "description": "INVALID_REQUEST。反馈内容不符合字段约束。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        },
+        "x-pages": ["S08"],
+        "x-permissions": "student owner with current course membership",
+        "x-tables": ["ea.evidence_event", "ea.profile_version", "ea.task_run", "ea.outbox_event", "ea.audit_event"],
+        "x-implementation-status": "implemented",
+        "x-idempotency": {
+          "required": true,
+          "same_key_different_hash": "409 IDEMPOTENCY_CONFLICT",
+          "replay_rechecks_current_authorization": true,
+          "storage": "专用attempt/submission/task唯一键；其他命令ea.outbox_event command.receipt，业务与回执同事务"
+        }
       }
     },
     "/evidence/{evidence_id}/content": {
       "get": {
         "operationId": "getEducationEvidenceContent",
-        "summary": "核对作答依据与主动反馈",
-        "description": "学生本人或获授对应课程及学生范围 evidence.read 的教师可以回查当前有效评分和主动反馈。笔记正文不在本接口返回。",
+        "summary": "教师核对有效评分与学生主动反馈",
+        "description": "只允许教师在获授权的课程及学生范围内核对有效评分或主动反馈。学生不可读取，笔记正文也不在该接口提供。",
         "tags": [
           "education"
         ],
@@ -5424,7 +5493,7 @@
             }
           },
           "403": {
-            "description": "身份类型/范围/动作被拒绝",
+            "description": "SCOPE_DENIED。学生、缺少证据权限的教师或笔记原文请求均被拒绝。",
             "content": {
               "application/json": {
                 "schema": {
@@ -5435,6 +5504,16 @@
           },
           "404": {
             "description": "对象不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "STALE_EVIDENCE 表示评分已被替代。CAPABILITY_NOT_IMPLEMENTED 表示尚不支持该依据类型。",
             "content": {
               "application/json": {
                 "schema": {
@@ -5477,14 +5556,14 @@
         "x-pages": [
           "T11"
         ],
-        "x-permissions": "student owner or teacher with scoped evidence.read",
+        "x-permissions": "teacher with scoped evidence.read",
         "x-tables": [
           "ea.evidence_event",
           "ea.submission",
-          "ea.note_permission",
-          "public.learner_note"
+          "ea.grade_revision",
+          "ea.evaluation"
         ],
-        "x-transaction-preconditions": "学生本人或获授对应课程及学生范围 evidence.read 的教师可以回查当前有效评分和主动反馈。笔记正文不在本接口返回。",
+        "x-transaction-preconditions": "只允许教师在获授权的课程及学生范围内核对有效评分或主动反馈。学生不可读取，笔记正文也不在该接口提供。",
         "x-implementation-status": "implemented"
       }
     },
@@ -5495,56 +5574,72 @@
         "parameters": [
           {"name": "course_id", "in": "path", "required": true, "schema": {"type": "integer"}},
           {"name": "student_id", "in": "path", "required": true, "schema": {"type": "integer"}},
-          {"name": "version_id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
-          {"name": "binding_id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
-          {"name": "rank", "in": "query", "description": "逐题推荐必须携带冻结序号，旧作业级推荐省略。", "schema": {"type": "integer", "minimum": 1}}
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "format": "uuid"}
+          },
+          {
+            "name": "binding_id",
+            "in": "path",
+            "required": true,
+            "schema": {"type": "string", "format": "uuid"}
+          },
+          {
+            "name": "rank",
+            "in": "query",
+            "description": "逐题推荐必须携带冻结序号，旧作业级推荐省略。",
+            "schema": {"type": "integer", "minimum": 1}
+          }
         ],
         "responses": {
-          "200": {"description": "作业、作答资格与可选的题目位置", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RecommendedExercise"}}}},
-          "403": {"description": "无访问权限"},
-          "404": {"description": "练习或题目不可用"},
-          "409": {"description": "画像或证据失效"}
-        }
+          "200": {
+            "description": "作业、作答资格与可选的题目位置",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RecommendedExercise"}}}
+          },
+          "403": {
+            "description": "SCOPE_DENIED。仅学生本人可打开。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "404": {
+            "description": "EXERCISE_UNAVAILABLE。练习或题目序号不可用。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
+          "409": {
+            "description": "STALE_PROFILE、STALE_EVIDENCE 或 STALE_RECOMMENDATION。请刷新学习建议。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          }
+        },
+        "x-implementation-status": "implemented",
+        "x-permissions": "student owner"
       }
     },
     "/courses/{course_id}/students/{student_id}/recommendations/{version_id}/rematch": {
       "post": {
         "operationId": "rematchEducationRecommendation",
         "summary": "教师按原推荐目标重新匹配可用练习",
-        "tags": [
-          "education"
-        ],
+        "tags": ["education"],
         "parameters": [
           {
             "name": "course_id",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "integer",
-              "minimum": 1
-            }
+            "schema": {"type": "integer", "minimum": 1}
           },
           {
             "name": "student_id",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "integer",
-              "minimum": 1
-            }
+            "schema": {"type": "integer", "minimum": 1}
           },
           {
             "name": "version_id",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
+            "schema": {"type": "string", "format": "uuid"}
           },
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
-          }
+          {"$ref": "#/components/parameters/IdempotencyKey"}
         ],
         "responses": {
           "200": {
@@ -5553,32 +5648,34 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": [
-                    "updated"
-                  ],
-                  "properties": {
-                    "updated": {
-                      "type": "boolean"
-                    }
-                  }
+                  "required": ["updated"],
+                  "properties": {"updated": {"type": "boolean"}}
                 }
               }
             }
           },
+          "400": {
+            "description": "IDEMPOTENCY_KEY_REQUIRED。需要提供合法的幂等键。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+          },
           "403": {
-            "description": "无操作权限"
+            "description": "SCOPE_DENIED。教师需同时具有 profile.read 与 intervention.write 权限。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
           },
           "409": {
-            "description": "推荐、画像或证据已变更"
+            "description": "IDEMPOTENCY_CONFLICT、STALE_PROFILE、STALE_EVIDENCE 或 STALE_RECOMMENDATION。",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
           }
-        }
+        },
+        "x-implementation-status": "implemented",
+        "x-permissions": "teacher with scoped profile.read and intervention.write"
       }
     },
     "/courses/{course_id}/students/{student_id}/recommendations": {
       "get": {
         "operationId": "getEducationRecommendations",
         "summary": "读取当前可访问的学习建议",
-        "description": "按当前授权/发布/任务有效状态重过滤；strategy可为course_rule但不得冒充research_B；无可用内容no_content。\n所有对象跨org/course/student关系都由服务端解析验证；客户端传入ID不能产生授权。",
+        "description": "学生只接收学习建议、匹配练习和可用状态。评分等价时复核原练习，评分变化时按当前画像重新匹配，试卷不进入日常推荐。缺题详情仅教师可见。",
         "tags": [
           "education"
         ],
@@ -5674,6 +5771,16 @@
               }
             }
           },
+          "409": {
+            "description": "STALE_PROFILE。当前画像暂时不可用于推荐。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "字段/评分范围不合法",
             "content": {
@@ -5710,15 +5817,18 @@
           "S08",
           "T11"
         ],
-        "x-permissions": "owner or scoped profile.read",
+        "x-permissions": "student owner or teacher with scoped profile.read",
         "x-tables": [
           "ea.recommendation_version",
           "ea.recommendation_item",
           "ea.publication_event",
           "ea.assignment_recipient"
         ],
-        "x-transaction-preconditions": "按当前授权/发布/任务有效状态重过滤；strategy可为course_rule但不得冒充research_B；无可用内容no_content。",
-        "x-implementation-status": "design_only"
+        "x-transaction-preconditions": "学生只接收学习建议、匹配练习和可用状态。评分等价时复核原练习，评分变化时按当前画像重新匹配，试卷不进入日常推荐。缺题详情仅教师可见。",
+        "x-implementation-status": "implemented",
+        "x-student-response-schema": {
+          "$ref": "#/components/schemas/StudentRecommendationView"
+        }
       }
     },
     "/courses/{course_id}/students/{student_id}/recommendations/research-status": {
@@ -8090,14 +8200,6 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "difficulty": {
-            "type": "string",
-            "enum": [
-              "foundation",
-              "standard",
-              "challenge"
-            ]
-          },
           "rubric": {
             "type": "string",
             "minLength": 1,
@@ -11169,6 +11271,10 @@
           },
           "reason": {
             "type": "string"
+          },
+          "scored_item_count": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "required": [
@@ -11217,6 +11323,228 @@
           "summary"
         ],
         "description": "保留真实研究字段状态与来源；Good/Bad/Unknown为逐条观察，不能多数投票推导整体掌握。无正式聚合方法，StateValue保持unknown。"
+      },
+      "SelfReportCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "emotion_state": {
+            "type": "string",
+            "enum": [
+              "confident",
+              "calm",
+              "confused",
+              "frustrated",
+              "anxious",
+              "unspecified"
+            ]
+          },
+          "learning_goal": {
+            "type": "string",
+            "enum": [
+              "master_concept",
+              "fix_errors",
+              "complete_task",
+              "exam_prep",
+              "need_teacher_help"
+            ]
+          },
+          "self_perceived_difficulty": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "easy",
+                  "moderate",
+                  "hard"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "knowledge_point_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note_text": {
+            "type": "string",
+            "maxLength": 300
+          }
+        },
+        "required": [
+          "emotion_state",
+          "learning_goal"
+        ],
+        "description": "学生主动提交的情绪与学习动机反馈入口；缺乏该主动记录时系统绝不按成绩推断情绪。"
+      },
+      "SelfReportRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "evidence_id": {"type": "string", "format": "uuid"},
+          "knowledge_point_id": {"type": "string", "format": "uuid"},
+          "observed_at": {"type": "string", "format": "date-time"},
+          "kind": {"const": "affect_motivation_self_report"},
+          "emotion_state": {
+            "type": "string",
+            "enum": ["confident", "calm", "confused", "frustrated", "anxious", "unspecified"]
+          },
+          "emotion_label": {"type": "string"},
+          "learning_goal": {
+            "type": "string",
+            "enum": ["master_concept", "fix_errors", "complete_task", "exam_prep", "need_teacher_help"]
+          },
+          "learning_goal_label": {"type": "string"},
+          "self_perceived_difficulty": {"anyOf": [{"type": "string", "enum": ["easy", "moderate", "hard"]}, {"type": "null"}]},
+          "submission_id": {"anyOf": [{"type": "string", "format": "uuid"}, {"type": "null"}]},
+          "note_text": {"type": "string", "maxLength": 300}
+        },
+        "required": [
+          "evidence_id",
+          "knowledge_point_id",
+          "observed_at",
+          "kind",
+          "emotion_state",
+          "emotion_label",
+          "learning_goal",
+          "learning_goal_label",
+          "self_perceived_difficulty",
+          "submission_id",
+          "note_text"
+        ]
+      },
+      "SelfReportView": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "knowledge_point_id": {"type": "string", "format": "uuid"},
+          "observed_at": {"type": "string", "format": "date-time"},
+          "kind": {"const": "affect_motivation_self_report"},
+          "emotion_state": {
+            "type": "string",
+            "enum": ["confident", "calm", "confused", "frustrated", "anxious", "unspecified"]
+          },
+          "emotion_label": {"type": "string"},
+          "learning_goal": {
+            "type": "string",
+            "enum": ["master_concept", "fix_errors", "complete_task", "exam_prep", "need_teacher_help"]
+          },
+          "learning_goal_label": {"type": "string"},
+          "self_perceived_difficulty": {"anyOf": [{"type": "string", "enum": ["easy", "moderate", "hard"]}, {"type": "null"}]},
+          "submission_id": {"anyOf": [{"type": "string", "format": "uuid"}, {"type": "null"}]},
+          "note_text": {"type": "string", "maxLength": 300},
+          "course_id": {"type": "integer", "minimum": 1},
+          "student_id": {"type": "integer", "minimum": 1},
+          "profile_version_id": {"anyOf": [{"type": "string", "format": "uuid"}, {"type": "null"}]}
+        },
+        "required": [
+          "knowledge_point_id",
+          "observed_at",
+          "kind",
+          "emotion_state",
+          "emotion_label",
+          "learning_goal",
+          "learning_goal_label",
+          "self_perceived_difficulty",
+          "submission_id",
+          "note_text",
+          "course_id",
+          "student_id",
+          "profile_version_id"
+        ],
+        "description": "本人主动反馈的回执，不返回证据编号。尚未建立画像时 profile_version_id 可以为空。"
+      },
+      "StudentProfileOverview": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "knowledge_mastery_summary": {"type": "string"},
+          "error_patterns_summary": {"type": "string"},
+          "learning_behavior_summary": {"type": "string"},
+          "short_term_summary": {"type": "string"},
+          "long_term_summary": {"type": "string"},
+          "version_diff_summary": {"type": "string"},
+          "overall_trend": {"type": "string"},
+          "affect_and_motivation": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "status": {"enum": ["unknown", "observed"]},
+              "summary_text": {"type": "string"},
+              "latest_emotion_label": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+              "latest_learning_goal_label": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+              "observed_at": {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "null"}]}
+            },
+            "required": [
+              "status",
+              "summary_text",
+              "latest_emotion_label",
+              "latest_learning_goal_label",
+              "observed_at"
+            ]
+          }
+        },
+        "required": [
+          "knowledge_mastery_summary",
+          "error_patterns_summary",
+          "learning_behavior_summary",
+          "short_term_summary",
+          "long_term_summary",
+          "version_diff_summary",
+          "overall_trend",
+          "affect_and_motivation"
+        ],
+        "description": "学生只读本人的学习摘要。情绪和学习动机仅来自主动反馈。"
+      },
+      "StudentLearningStateView": {
+        "allOf": [
+          {"$ref": "#/components/schemas/LearningStateView"},
+          {
+            "properties": {
+              "evidence": {"maxItems": 0},
+              "exposed_issues": {"maxItems": 0},
+              "observations": {"maxItems": 0},
+              "self_reports": {"maxItems": 0},
+              "learning_progress": {"maxItems": 0},
+              "concept_summaries": {"maxProperties": 0},
+              "profile_dimensions": {"maxProperties": 0},
+              "research_fields": {"maxProperties": 0},
+              "trigger_event_key": {"type": "null"},
+              "trigger_grade_id": {"type": "null"},
+              "previous_version_id": {"type": "null"},
+              "states": {"additionalProperties": {"properties": {"evidence_ids": {"maxItems": 0}}}},
+              "recommendation_trace": false
+            }
+          }
+        ]
+      },
+      "StudentRecommendationView": {
+        "allOf": [
+          {"$ref": "#/components/schemas/RecommendationView"},
+          {
+            "properties": {"bank_gap": false, "items": {"items": {"properties": {"evidence_id": false}}}}
+          }
+        ]
       },
       "LearningStateView": {
         "type": "object",
@@ -11331,11 +11659,50 @@
               "type": "object"
             }
           },
+          "profile_dimensions": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "knowledge_mastery": {
+                "type": "object"
+              },
+              "error_patterns": {
+                "type": "object"
+              },
+              "learning_behavior": {
+                "type": "object"
+              },
+              "short_term_state": {
+                "type": "object"
+              },
+              "long_term_performance": {
+                "type": "object"
+              },
+              "affect_and_motivation": {
+                "type": "object"
+              }
+            },
+            "description": "获授权教师可查知识掌握、错误模式、学习行为、短期状态和长期表现，另列自报的情绪与动机。其他角色返回空对象。"
+          },
+          "student_profile_overview": {
+            "$ref": "#/components/schemas/StudentProfileOverview"
+          },
+          "self_reports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SelfReportRecord"
+            },
+            "description": "只有获授权教师可以查看。学生端返回空数组。"
+          },
           "statistics": {
             "type": "object"
           },
           "research_status": {
-            "type": "string"
+            "enum": [
+              "current",
+              "stale",
+              "not_connected"
+            ]
           },
           "etag": {
             "type": "string",
@@ -11518,89 +11885,50 @@
           "trigger_event_key",
           "trigger_grade_id"
         ],
-        "description": "profile字段严格沿用ea.profile_version；runtime能力枚举另列，no profile返回version=0、unknown/空证据；rule_statistics不能标为研究掌握推断。 原始研究观察Good/Bad/Unknown不等于整体掌握状态；无正式聚合方法时states保持unknown，仅保留证据摘要。"
+        "description": "学习记录与动态画像按课程隔离。尚无画像时版本为 0。学生仅获取本人摘要与学习状态，原始观察、评分引用和教师追溯信息仅在授权范围内提供。"
       },
       "EvidenceContent": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "question_content": {
-            "type": "object"
-          },
-          "answer_snapshot": {
-            "type": "object"
-          },
-          "effective_grade": {
-            "type": "object"
-          },
-          "observed_at": {
-            "type": "string",
-            "format": "date-time"
-          },
+          "question_content": {"type": "object"},
+          "answer_snapshot": {"type": "object"},
+          "effective_grade": {"type": "object"},
+          "observed_at": {"type": "string", "format": "date-time"},
           "self_report": {
-            "type": "object"
-          },
-          "evidence_id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "source_type": {
-            "type": "string",
-            "enum": [
-              "effective_grade",
-              "consented_note",
-              "observation"
-            ]
-          },
-          "submission_id": {
-            "anyOf": [
-              {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "emotion_state": {
                 "type": "string",
-                "format": "uuid"
+                "enum": ["confident", "calm", "confused", "frustrated", "anxious", "unspecified"]
               },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "note_id": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "content_text": {
-            "type": "string"
-          },
-          "answers": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Answer"
-            }
-          },
-          "source_version_id": {
-            "anyOf": [
-              {
+              "learning_goal": {
                 "type": "string",
-                "format": "uuid"
+                "enum": ["master_concept", "fix_errors", "complete_task", "exam_prep", "need_teacher_help"]
               },
-              {
-                "type": "null"
-              }
-            ]
+              "self_perceived_difficulty": {"anyOf": [{"type": "string", "enum": ["easy", "moderate", "hard"]}, {"type": "null"}]},
+              "note_text": {"type": "string", "maxLength": 300}
+            },
+            "required": ["emotion_state", "learning_goal"]
           },
-          "etag": {
-            "type": "string",
-            "description": "服务端强ETag；客户端原样用于If-Match，不解析为数据库version。"
-          }
+          "evidence_id": {"type": "string", "format": "uuid"},
+          "source_type": {"type": "string", "enum": ["effective_grade", "observation"]},
+          "submission_id": {"anyOf": [{"type": "string", "format": "uuid"}, {"type": "null"}]},
+          "etag": {"type": "string", "description": "服务端强ETag；客户端原样用于If-Match，不解析为数据库version。"}
         },
         "required": ["evidence_id", "source_type", "etag"],
-        "description": "只返回本次授权的原文部分；profile_use不授权teacher_read。无原始来源返回404，不伪造原文。"
+        "description": "仅限获授权的教师。学生和未经授权的教师返回 403，已被新评分替代的依据返回 409。",
+        "oneOf": [
+          {
+            "properties": {"source_type": {"const": "effective_grade"}},
+            "required": ["submission_id", "question_content", "answer_snapshot", "effective_grade"]
+          },
+          {
+            "properties": {"source_type": {"const": "observation"}},
+            "required": ["observed_at", "self_report"]
+          }
+        ]
       },
       "RecommendationItem": {
         "type": "object",
@@ -11620,7 +11948,8 @@
           },
           "evidence_id": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "description": "仅授权教师可见。"
           },
           "resource_version_id": {
             "anyOf": [
@@ -11657,6 +11986,27 @@
           },
           "reason": {
             "type": "string"
+          },
+          "assignment_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -11688,30 +12038,6 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "sources": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": [
-                    "evidence_id"
-                  ],
-                  "properties": {
-                    "evidence_id": {
-                      "type": "string",
-                      "format": "uuid"
-                    },
-                    "item_id": {
-                      "type": "string"
-                    },
-                    "question_type": {
-                      "type": "string"
-                    },
-                    "error_subtype": {
-                      "type": "string"
-                    }
-                  }
-                }
-              },
               "item_id": {
                 "type": "string"
               },
@@ -11759,14 +12085,6 @@
                   "diagnostic"
                 ]
               },
-              "observed_at": {
-                "type": "array",
-                "items": {"type": "string", "format": "date-time"}
-              },
-              "evidence_count": {
-                "type": "integer",
-                "minimum": 1
-              },
               "match_relations": {
                 "type": "object",
                 "additionalProperties": false,
@@ -11808,7 +12126,6 @@
               "learning_goal",
               "reason",
               "strategy",
-              "evidence_count",
               "match_relations"
             ]
           },
@@ -11891,7 +12208,6 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "validated_profile_version_id": {"type": "string", "format": "uuid", "description": "成绩输入等价时最近核对的当前画像。"},
           "bank_gap": {
             "type": "object",
             "additionalProperties": false,
@@ -11930,6 +12246,7 @@
                       "enum": [
                         "basic", "medium", "hard", "unspecified", "foundation",
                         "standard",
+                        "challenge",
                         null
                       ]
                     },
@@ -12040,81 +12357,10 @@
           "created_at": {
             "anyOf": [{"type": "string", "format": "date-time"}, {"type": "null"}]
           },
-          "research_reason": {
-            "type": "string"
-          },
-          "reasoning": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "display_reason": {"type": "string"},
-              "research_reason": {"type": "string"},
-              "uncertainties": {"type": "array", "items": {"type": "string"}},
-              "status": {"type": "string", "enum": ["stale"]}
-            },
-            "required": ["display_reason", "research_reason", "uncertainties"]
-          },
           "concept_ids": {
             "type": "array",
             "items": {"type": "string"},
             "uniqueItems": true
-          },
-          "evidence_refs": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "array",
-              "items": {"type": "string", "format": "uuid"},
-              "uniqueItems": true
-            }
-          },
-          "evidence_citations": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "record_id": {"type": "string", "minLength": 1},
-                "evidence_ids": {
-                  "type": "array",
-                  "items": {"type": "string", "format": "uuid"},
-                  "uniqueItems": true
-                }
-              },
-              "required": ["record_id", "evidence_ids"]
-            }
-          },
-          "evidence_count": {"type": "integer", "minimum": 0},
-          "uncertainties": {"type": "array", "items": {"type": "string"}},
-          "research_decision_id": {"type": "string"},
-          "version_context": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "recommendation_version_id": {"type": "string", "format": "uuid"},
-              "profile_version_id": {"type": "string", "format": "uuid"},
-              "profile_version": {
-                "anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]
-              },
-              "task_id": {"type": "string", "format": "uuid"},
-              "method_version": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-              "import_method_version": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-              "context_sha256": {
-                "anyOf": [
-                  {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                  {"type": "null"}
-                ]
-              },
-              "artifact_sha256": {
-                "anyOf": [
-                  {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                  {"type": "null"}
-                ]
-              }
-            },
-            "required": [
-              "recommendation_version_id", "profile_version_id", "profile_version", "task_id",
-              "method_version", "import_method_version", "context_sha256", "artifact_sha256"
-            ]
           },
           "items": {
             "type": "array",
@@ -12191,7 +12437,7 @@
           "items",
           "etag"
         ],
-        "description": "state中的pending/not_connected/failed/stale为DTO任务投影，存储recommendation_version仅ready/no_content；实时再过滤撤回/无权资源，绝不替换已开始attempt。"
+        "description": "推荐随课程授权、练习发布状态与当前画像重新核验。学生看不到原始依据、模型推理、研究编号和缺题详情。"
       },
       "InterventionCreate": {
         "type": "object",

@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping, Optional
 import json
 import re
 
-MIXED_PROMPT_VERSION = "mixed-deepseek-v1"
+MIXED_PROMPT_VERSION = "mixed-deepseek-v2"
 
 SUPPORTED_QUESTION_TYPES = (
     "single_choice",
@@ -45,7 +45,7 @@ ERROR_CATEGORIES = (
 
 ERROR_CATEGORY_LABELS = {
     "knowledge_misunderstanding": "知识理解错误",
-    "careless_mistake": "粗心失误",
+    "careless_mistake": "边界与审题待复核",
     "format_or_syntax": "格式与语法错误",
     "insufficient_evidence": "当前证据不足",
     "none": "无错误",
@@ -275,11 +275,11 @@ class MixedSubmissionAnalyzer:
             "2. 严禁仅凭总分或扣分直接断言知识点薄弱！必须结合本题作答内容、所选错误选项、源代码细节和教师分题评语定位具体原因。\n"
             "   例如总分 80/100 时，满分且答对的小题必须标为 Good；扣分小题须精确区分：\n"
             "   - knowledge_misunderstanding（知识理解错误）：如 branch_logic_error（条件分支理解错误）、concept_misconception（基础概念理解偏差）、incomplete_key_point（简答核心要点缺失）；\n"
-            "   - careless_mistake（粗心失误）：主干思路正确但出现 boundary_omission（边界条件遗漏，如 >= 写成 >）或 misread_prompt（审题看错阈值/方向）；\n"
+            "   - careless_mistake 为兼容分类枚举。仅描述可核对的错误，不得断言学生粗心或推断性格、动机。包括 boundary_omission（边界条件遗漏，如 >= 写成 >）或 misread_prompt（审题看错阈值/方向）；\n"
             "   - format_or_syntax（格式与语法错误）：核心逻辑无误，仅出现 output_format_error（输出大小写/空格/提示格式不符）或 syntax_error（分号/括号等表层语法错误）；\n"
             "   - insufficient_evidence（当前证据不足）：若仅有扣分但缺乏具体错误特征或评语依据无法区分原因，status 必须标为 Unknown，分类标为 insufficient_evidence。\n"
             "3. status 为 Good 时，error_category 和 error_subtype 必须均为 none。\n"
-            "4. 每道小题仅能使用该题 allowed_concept_ids 中列出的知识点 ID；description 和 evidence_quote 必须使用简体中文，evidence_quote 须简短引用具体选错项、答错语句、代码表达式或教师评语。\n"
+            "4. 每道小题为 allowed_concept_ids 中的每个知识点各输出一项。无法区分具体知识点时使用 Unknown；description 和 evidence_quote 必须使用简体中文，evidence_quote 须简短引用具体选错项、答错语句、代码表达式或教师评语。\n"
             "5. 仅输出合法 JSON 对象，不要附加任何 Markdown 解释文字。格式固定为：\n"
             '{"item_diagnostics":[{"item_id":"...","concept_id":"...","status":"Good|Bad|Unknown",'
             '"error_category":"knowledge_misunderstanding|careless_mistake|format_or_syntax|insufficient_evidence|none",'
@@ -339,8 +339,13 @@ class MixedSubmissionAnalyzer:
                     raise ValueError("Missing description")
                 if not isinstance(quote, str) or not quote.strip():
                     raise ValueError("Missing evidence_quote")
-                if status == "Bad" and (cat == "none" or sub == "none"):
-                    raise ValueError("Bad status must specify non-none error_category and error_subtype")
+                if (SUBTYPE_TO_DEFAULT_CATEGORY[sub] != cat
+                        or (status == "Good") != (sub == "none")
+                        or (status == "Unknown") != (sub == "insufficient_evidence")):
+                    raise ValueError("Inconsistent status, error_category and error_subtype")
+            expected = {(item.item_id, code) for item in submission.items for code in item.concept_codes}
+            if seen_pairs != expected:
+                raise ValueError("Every submitted item and concept needs a diagnostic")
 
         return validate
 
@@ -375,13 +380,6 @@ class MixedSubmissionAnalyzer:
             status = raw["status"]
             cat = raw["error_category"]
             sub = raw["error_subtype"]
-            if status == "Good":
-                cat, sub = "none", "none"
-            elif status == "Unknown" and cat == "none":
-                cat, sub = "insufficient_evidence", "insufficient_evidence"
-            elif status == "Bad" and cat == "insufficient_evidence":
-                cat = SUBTYPE_TO_DEFAULT_CATEGORY.get(sub, "knowledge_misunderstanding")
-
             c_code = raw["concept_id"]
             ev_id = submission.evidence_id_for(c_code)
             eff_item_score = it.item_score if it.item_score is not None else (
@@ -390,6 +388,7 @@ class MixedSubmissionAnalyzer:
             results.append({
                 "evidence_id": ev_id,
                 "submission_id": submission.submission_id,
+                "grade_revision_id": submission.grade_revision_id,
                 "binding_id": submission.binding_id,
                 "problem_title": submission.problem_title,
                 "resource_purpose": submission.resource_purpose,
@@ -407,7 +406,7 @@ class MixedSubmissionAnalyzer:
                 "item_grade": {
                     "score": eff_item_score,
                     "max_score": it.maximum_score,
-                    "teacher_feedback": it.teacher_feedback or submission.overall_feedback,
+                    "teacher_feedback": it.teacher_feedback or (submission.overall_feedback if len(submission.items) == 1 else ""),
                 },
                 "effective_grade": {
                     "grade_revision_id": submission.grade_revision_id,
@@ -428,6 +427,27 @@ class FixtureMixedProfilingClient:
 
     def __init__(self):
         self.model = "fixture-mixed-profiling-v2"
+
+    @staticmethod
+    def _has_boundary_mismatch(q, answer):
+        # A strict comparison elsewhere in the program is not evidence about this limit.
+        if len(q.get("allowed_concept_ids", ())) != 1:
+            return False
+        prompt = str(q.get("prompt", ""))
+        conditions = (
+            (r"至少(?:为)?|达到|不低于|不少于|大于等于|>=|≥", ">"),
+            (r"至多(?:为)?|不高于|不超过|小于等于|<=|≤", "<"),
+        )
+        code = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', "", answer, flags=re.S)
+        for description, op in conditions:
+            for limit in re.findall(r"(?:" + description + r")\s*(-?\d+)(?![.\d])", prompt):
+                literal = re.escape(limit) + r"(?=\s*[)&|;?:])"
+                if re.search(r"(?:==|>=|<=)\s*" + literal, code):
+                    # A separate equality branch may already handle this limit.
+                    continue
+                if re.search(r"(?<![<>=])" + op + r"\s*" + literal, code):
+                    return True
+        return False
 
     def _classify_item(self, q: Mapping[str, Any], overall_fb: str, total_score: float, max_total: float) -> tuple[str, str, str, str, str]:
         qtype = str(q.get("question_type") or "code_text")
@@ -453,6 +473,13 @@ class FixtureMixedProfilingClient:
 
         score_str = f"{iscore:g}/{imax:g}" if isinstance(iscore, (int, float)) else f"总分{total_score:g}/{max_total:g}"
 
+        if (iscore is None and ref is None and not fb
+                and qtype in ("single_choice", "multiple_choice", "boolean")):
+            return (
+                "Unknown", "insufficient_evidence", "insufficient_evidence",
+                f"第 {q.get('item_id')} 题缺少单题得分、参考答案和评语，无法从总分判断作答对错。",
+                f"得分 {score_str}",
+            )
         if is_full:
             quote = f"{qtype_cn}作答 `{ans[:48]}` 正确（得分 {score_str}）"
             if fb:
@@ -465,9 +492,8 @@ class FixtureMixedProfilingClient:
                 quote,
             )
 
-        combined_hint = f"{fb} {ans}"
         # 优先检查是否证据不足（无具体作答差异且无任何评语线索）
-        if ans in ("（未作答）", "（空白作答）") and not fb:
+        if ans.strip() in ("", "（未作答）", "（空白作答）", "（未选）") and not fb:
             return (
                 "Unknown",
                 "insufficient_evidence",
@@ -484,7 +510,7 @@ class FixtureMixedProfilingClient:
                 "Bad",
                 "format_or_syntax",
                 "output_format_error",
-                f"在{qtype_cn}（{q.get('item_id')}）中核心条件逻辑基本成型，但输出字符串格式/大小写与题目约定不符（{score_str}）。",
+                f"在{qtype_cn}（{q.get('item_id')}）中发现输出格式或大小写不符，需核对题目约定（{score_str}）。",
                 f"作答 `{ans[:50]}`；得分 {score_str}" + (f"；评语：{fb}" if fb else ""),
             )
         if any(kw in fb for kw in ("语法", "分号", "括号", "编译错误", "拼写")) or (
@@ -498,30 +524,30 @@ class FixtureMixedProfilingClient:
                 f"作答 `{ans[:50]}`；得分 {score_str}" + (f"；评语：{fb}" if fb else ""),
             )
 
-        # 2. 粗心失误（边界条件遗漏 / 审题错误）
+        # 保留协议中的类别名称，只指出可定位的行为，不推断个人动机。
         if any(kw in fb for kw in ("审题", "看错", "看反", "抄错")):
             return (
                 "Bad",
                 "careless_mistake",
                 "misread_prompt",
-                f"在{qtype_cn}（{q.get('item_id')}）中理解分支语法，但审题时看错题目给定数值或输出方向，属于粗心审题失误（{score_str}）。",
+                f"在{qtype_cn}（{q.get('item_id')}）中，教师指出了审题问题，请复核题中数值和输出方向（{score_str}）。",
                 f"作答 `{ans[:50]}`；得分 {score_str}；评语：{fb}",
             )
-        if any(kw in fb for kw in ("边界", "等号", "临界", "等于")) or (
-            qtype == "code_text" and ((">" in ans and ">=" not in ans) or ("<" in ans and "<=" not in ans))
-            and any(w in str(q.get("prompt")) for w in ("达到", ">=", "<=", "至少", "不低于", "不少于"))
+        if qtype == "code_text" and (
+            any(kw in fb for kw in ("边界问题：", "漏判", "漏掉等号", "临界值遗漏", "边界遗漏", "遗漏边界", "漏了等号", "边界条件遗漏"))
+            or self._has_boundary_mismatch(q, ans)
         ):
             return (
                 "Bad",
                 "careless_mistake",
                 "boundary_omission",
-                f"在{qtype_cn}（{q.get('item_id')}）中主干条件结构正确，但遗漏临界相等边界情况（如 `>=` 写为 `>`），属于典型边界粗心遗漏（{score_str}）。",
+                f"第 {q.get('item_id')} 题需要复查临界值恰好相等时进入的分支（{score_str}）。",
                 f"作答 `{ans[:50]}`；得分 {score_str}" + (f"；评语：{fb}" if fb else ""),
             )
 
         # 3. 知识理解错误（按题型与逻辑特征细分）
         if qtype in ("short_answer", "fill_in_blank"):
-            if not fb and iscore is not None and float(iscore) > 0 and len(ans) < 4:
+            if not any(kw in fb for kw in ("缺失", "漏", "顺序", "要点", "不全", "不完整", "概念", "未说明")):
                 return (
                     "Unknown",
                     "insufficient_evidence",
@@ -547,12 +573,12 @@ class FixtureMixedProfilingClient:
             )
 
         if qtype == "code_text":
-            if not fb and (ans.strip() == "" or (iscore is not None and float(iscore) >= imax * 0.95)):
+            if not any(kw in fb for kw in ("逻辑问题：", "写反", "逻辑错误", "条件错误", "分支错误", "分支顺序", "条件顺序")):
                 return (
                     "Unknown",
                     "insufficient_evidence",
                     "insufficient_evidence",
-                    f"在编程题（{q.get('item_id')}）中虽有轻微扣分（{score_str}），但无明确语法、边界或分支错误特征，保留证据不足状态。",
+                    f"编程题 {q.get('item_id')} 有扣分，但尚无法区分分支、边界和格式原因，请教师补充分题反馈。",
                     f"代码 `{ans[:50]}`；得分 {score_str}",
                 )
             return (
@@ -582,8 +608,10 @@ class FixtureMixedProfilingClient:
         max_total = float(payload.get("maximum_score") or 100.0)
 
         diagnostics = []
-        for q in payload.get("questions", []):
-            status, cat, sub, desc, quote = self._classify_item(q, overall_fb, total_score, max_total)
+        questions = payload.get("questions", [])
+        for q in questions:
+            # A remark about one item must not be assigned to every other question.
+            status, cat, sub, desc, quote = self._classify_item(q, overall_fb if len(questions) == 1 else "", total_score, max_total)
             for cid in q.get("allowed_concept_ids", []):
                 diagnostics.append({
                     "item_id": q["item_id"],
@@ -613,7 +641,7 @@ def _determine_mastery_tier(
     has_understanding_err = any(e.get("error_category") == "knowledge_misunderstanding" for e in concept_errors)
 
     # 学生 A 特征：基础题出错，或存在知识理解错误且正向掌握不足
-    if basic_bad > 0 or (has_understanding_err and bad_n >= good_n):
+    if has_understanding_err and (basic_bad > 0 or bad_n >= good_n):
         return "weak_foundation"
 
     # 学生 C 特征：当前无 Bad 错误，且至少有 2 次正向表现（或基础题 >=2 次正确且 0 错）
@@ -672,7 +700,11 @@ def aggregate_five_dimensions(
                 c_errors.append(o)
 
         good_n, bad_n, unk_n = counts.get("Good", 0), counts.get("Bad", 0), counts.get("Unknown", 0)
-        if bad_n > 0 and good_n > 0:
+        format_only = bool(c_errors) and all(o["error_category"] == "format_or_syntax" for o in c_errors)
+        if format_only:
+            ea_state = "good" if good_n else "unknown"
+            tier = "needs_consolidation" if good_n else "insufficient_data"
+        elif bad_n > 0 and good_n > 0:
             ea_state = "conflict"
         elif bad_n > 0:
             ea_state = "bad"
@@ -681,9 +713,12 @@ def aggregate_five_dimensions(
         else:
             ea_state = "unknown"
 
-        tier = _determine_mastery_tier(counts=counts, by_difficulty=by_diff, concept_errors=c_errors)
+        if not format_only:
+            tier = _determine_mastery_tier(counts=counts, by_difficulty=by_diff, concept_errors=c_errors)
 
-        if tier == "stable_basic":
+        if format_only:
+            eval_text = f"【{c_label}】请检查输出格式与语法。仅凭这些问题无法判定知识点薄弱。"
+        elif tier == "stable_basic":
             eval_text = f"【{c_label}】累计 {good_n} 题次表现正确且无遗留错误，基础概念与应用表现稳定，可尝试进阶综合练习。"
         elif tier == "weak_foundation":
             err_names = "、".join(sorted({ERROR_SUBTYPE_LABELS.get(e["error_subtype"], e["error_subtype"]) for e in c_errors}))
@@ -728,7 +763,9 @@ def aggregate_five_dimensions(
         mastery_summary = "当前暂无与注册知识点关联的有效批阅观察。"
     else:
         weak_labels = [v["label"] for v in mastery_concepts.values() if v["mastery_tier"] in ("weak_foundation", "needs_consolidation")]
-        if weak_labels:
+        if all(v["mastery_tier"] == "insufficient_data" for v in mastery_concepts.values()):
+            mastery_summary = "当前可用记录不足，暂缓判断掌握程度。"
+        elif weak_labels:
             mastery_summary = f"{'、'.join(weak_labels)}仍需巩固；其余已考察部分按分题证据持续追踪。"
         else:
             mastery_summary = "当前已考察知识点整体表现稳定，未发现活跃概念或边界缺陷。"
@@ -824,7 +861,7 @@ def aggregate_five_dimensions(
     elif by_category["insufficient_evidence"] > 0:
         err_summary = f"未确认明确错误，但存在 {by_category['insufficient_evidence']} 题次证据不足待补充。"
     else:
-        err_summary = "当前有效作答均未暴露知识理解、粗心边界或格式语法错误。"
+        err_summary = "当前有效作答中未发现明确的概念、边界或格式问题。"
 
     error_patterns = {
         "summary_text": err_summary,
@@ -837,7 +874,7 @@ def aggregate_five_dimensions(
     beh_parts = [f"累计完成 {behavior.submission_count} 次有效作业提交"]
     if behavior.total_draft_saves > 0:
         if behavior.recent_draft_saves >= 2:
-            beh_parts.append(f"习惯多次修改草稿后提交（累计保存草稿 {behavior.total_draft_saves} 次，最近一次修改 {behavior.recent_draft_saves} 次）")
+            beh_parts.append(f"最近有多次保存记录（累计保存草稿 {behavior.total_draft_saves} 次，最近一次修改 {behavior.recent_draft_saves} 次）")
         else:
             beh_parts.append(f"累计保存草稿 {behavior.total_draft_saves} 次")
     if behavior.resubmission_or_correction_count > 0:
@@ -883,6 +920,8 @@ def aggregate_five_dimensions(
             f"最近一次作业《{latest_sub.problem_title}》（{latest_sub.total_score:g}/{latest_sub.maximum_score:g}）"
             f"答对 {len(latest_good)} 题次，暴露 {len(latest_bad)} 处问题（主要为：{err_desc}）。"
         )
+    elif len(latest_good) < len(latest_obs):
+        short_summary = "最近一次作业仍有待确认的小题，请等待教师补充反馈。"
     else:
         short_summary = (
             f"最近一次作业《{latest_sub.problem_title}》（{latest_sub.total_score:g}/{latest_sub.maximum_score:g}）"
@@ -903,7 +942,7 @@ def aggregate_five_dimensions(
     # 5. 构建长期表现与两轮前后变化维度 (long_term_performance)
     concept_trends: dict[str, str] = {}
     if len(rounds) == 1:
-        overall_trend = "stable_good" if not latest_bad and len(latest_good) >= 2 else "first_round"
+        overall_trend = "first_round"
         for code in mastery_concepts:
             concept_trends[code] = overall_trend
         if previous_dimensions and isinstance(previous_dimensions.get("error_patterns"), Mapping):
@@ -931,7 +970,10 @@ def aggregate_five_dimensions(
         repeated_subs = prev_bad_subs & curr_bad_subs
         new_subs = curr_bad_subs - prev_bad_subs
 
-        if curr_bad_n == 0 and prev_bad_n == 0:
+        if any(o["status"] == "Unknown" for o in latest_obs + prev_obs):
+            overall_trend = "insufficient_evidence"
+            long_summary = "两轮记录中仍有待核实的作答，暂不判断整体变化。"
+        elif curr_bad_n == 0 and prev_bad_n == 0:
             overall_trend = "stable_good"
             long_summary = f"跨 {len(rounds)} 轮作业基础与进阶表现均持续稳定正确。"
         elif curr_bad_n < prev_bad_n or (fixed_subs and not repeated_subs):
@@ -953,7 +995,10 @@ def aggregate_five_dimensions(
         for code in mastery_concepts:
             c_prev_bad = sum(1 for o in prev_obs if o["concept_code"] == code and o["status"] == "Bad")
             c_curr_bad = sum(1 for o in latest_obs if o["concept_code"] == code and o["status"] == "Bad")
-            if c_curr_bad == 0 and c_prev_bad == 0:
+            if not all(any(o["concept_code"] == code and o["status"] != "Unknown" for o in batch)
+                       for batch in (prev_obs, latest_obs)):
+                concept_trends[code] = "insufficient_evidence"
+            elif c_curr_bad == 0 and c_prev_bad == 0:
                 concept_trends[code] = "stable_good"
             elif c_curr_bad < c_prev_bad:
                 concept_trends[code] = "improving"

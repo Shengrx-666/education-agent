@@ -208,9 +208,12 @@ class ClosedLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(opened['resource_version_id'],version['id'])
             self.assertEqual(opened['recommended_position'],item['practice']['position'])
             self.assertNotIn('restricted_content',opened)
-        source = view['items'][0]['practice']['sources'][0]
-        path = '/evidence/'+source['evidence_id']+'/content'
-        detail = await self.request(self.student,path)
+        self.assertNotIn('sources', json.dumps(view))
+        self.assertNotIn('evidence_id', json.dumps(view))
+        teacher = await self.request(self.teacher, '/courses/10/students/2/learning-state')
+        path = '/evidence/'+teacher['evidence'][0]['id']+'/content'
+        await self.request(self.student,path,expected=403)
+        detail = await self.request(self.teacher,path)
         self.assertTrue(detail['effective_grade']['item_scores'])
         self.assertEqual(detail['answer_snapshot']['answers'][0]['item_id'],'q1')
         self.assertNotIn('restricted_content',detail)
