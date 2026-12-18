@@ -105,6 +105,7 @@ async def learning_progress(db, actor, course_id, student_id):
             WHERE e.org_id=:org AND e.course_id=:course AND e.student_id=:student
               AND e.source_type='effective_grade'
               AND binding.usergroup_id=ANY(CAST(:classes AS integer[]))
+              AND binding.rules_snapshot->'personal_practice' IS NULL
               AND NOT EXISTS (SELECT 1 FROM ea.grade_revision newer WHERE newer.supersedes_id=g.id)
             ORDER BY e.knowledge_point_id, s.id, g.revision DESC, e.created_at DESC, e.id DESC
         ), ranked AS (

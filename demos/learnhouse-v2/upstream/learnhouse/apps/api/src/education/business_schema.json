@@ -2221,6 +2221,12 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "personal_practice": {"type": "boolean"},
+          "binding_id": {"type": "string", "format": "uuid"},
+          "description": {"type": ["string", "null"]},
+          "maximum_score": {"type": "number"},
+          "question_content": {"type": "object"},
+          "content_access": {"type": "string"},
           "duration_minutes": {
             "type": "integer",
             "minimum": 0,
@@ -2413,6 +2419,8 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "personal_practice": {"const": true, "description": "按当前有效推荐单独练习这一题。必须提供推荐版本、序号及题号。"},
+          "recommended_item_id": {"type": "string"},
           "recommendation_id": {
             "type": "string",
             "format": "uuid"
@@ -2490,6 +2498,8 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "personal_practice": {"type": "boolean"},
+          "draft_hash": {"type": "string"},
           "expires_at": {
             "anyOf": [
               {
@@ -2943,6 +2953,8 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "personal_practice": {"type": "boolean"},
+          "recipient_id": {"type": "string", "format": "uuid"},
           "teacher_evidence": {
             "type": "object"
           },
@@ -3759,6 +3771,94 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "practice_outcomes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "knowledge_point_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "status": {
+                  "enum": [
+                    "improved",
+                    "recurring",
+                    "inconclusive",
+                    "not_comparable",
+                    "no_baseline"
+                  ]
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "suggestion": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "before": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "item_id": {
+                      "type": "string"
+                    },
+                    "score": {
+                      "type": "number"
+                    },
+                    "maximum_score": {
+                      "type": "number"
+                    },
+                    "evidence_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "required": [
+                    "item_id",
+                    "score",
+                    "maximum_score",
+                    "evidence_id"
+                  ]
+                },
+                "after": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "item_id": {
+                      "type": "string"
+                    },
+                    "score": {
+                      "type": "number"
+                    },
+                    "maximum_score": {
+                      "type": "number"
+                    },
+                    "evidence_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "required": [
+                    "item_id",
+                    "score",
+                    "maximum_score",
+                    "evidence_id"
+                  ]
+                }
+              },
+              "required": [
+                "knowledge_point_id",
+                "status",
+                "summary",
+                "suggestion",
+                "label"
+              ]
+            }
+          },
           "course_id": {
             "type": "integer",
             "minimum": 1
@@ -4232,6 +4332,7 @@
         "type": "object",
         "required": ["binding_id", "question_content", "start_option", "etag"],
         "properties": {
+          "personal_available": {"type": "boolean"},
           "binding_id": {"type": "string", "format": "uuid"},
           "question_content": {"type": "object"},
           "start_option": {"type": "object"},
@@ -4442,6 +4543,7 @@
                     "question_types"
                   ],
                   "properties": {
+                                        "knowledge_point_id": {"type": "string", "format": "uuid"},
                     "concept_id": {
                       "type": "string"
                     },
@@ -5890,6 +5992,8 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "extension_practice": {"const": true},
+          "practice_focus": {"enum": ["boundary_condition", "boundary_omission", "output_format_error", "syntax_error"]},
           "saved_assessment": {
             "enum": ["luna-20261216", "luna-20261217"]
           },

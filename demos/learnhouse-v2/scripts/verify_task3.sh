@@ -36,6 +36,8 @@ run_suite 练习策略与编排 -m unittest discover -s tests -p 'test_practice*
 run_suite 题库匹配 -m unittest discover -s tests -p test_question_matching.py
 run_suite V2交接 -m unittest discover -s tests -p test_profile_handoff.py
 cd "$demo"
+run_suite 三人两轮与个人补练 -m unittest discover -s integration/tests -p test_three_student_rounds.py
+run_suite 补练成效 -m unittest discover -s integration/tests -p 'test_practice_outcome*.py'
 run_suite 推荐集成 -m unittest discover -s integration/tests -p 'test_recommendation*.py'
 run_suite 画像联调 -m unittest discover -s integration/tests -p test_online_profile_recommendation.py
 run_suite 生成联调 -m unittest discover -s integration/tests -p 'test_generation*.py'

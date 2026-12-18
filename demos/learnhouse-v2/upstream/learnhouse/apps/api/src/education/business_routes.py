@@ -18,6 +18,7 @@ from src.education.security import require_actor, require_current_actor, require
 from src.education import recommendation_import as ri
 from src.education.recommendation_mapping import resolve_exercises
 from src.education import business as b
+from src.education import personal_practice as personal
 from src.education.business import current_policy
 from src.db.courses.courses import Course
 from src.db.courses.chapters import Chapter, LockType
@@ -173,6 +174,11 @@ async def deterministic_checks(db,actor,v):
             truth = (content, restricted) == await offline_assessment(
                 db, actor, material, ids, content['assessment'], v['source_manifest'].get('saved_assessment'),
                 v['source_manifest'].get('instructions'))
+    elif v['generation_mode']=='rule_template' and (v.get('source_manifest') or {}).get('rule_template') == 'java-practice-v1':
+        from src.education.practice_templates import make_practice
+        material = await b.resource_version(db, actor, v['source_version_id'], 'content.read')
+        truth = (content, restricted) == await make_practice(
+            db, actor, v['course_id'], material, ids, v['source_manifest']['focus'])
     elif v['generation_mode']=='rule_template':
         expected=[('q1','已知 int a = 7, b = 3，表达式 a > b && b > 0 的值是否为 true？',(7>3 and 3>0)),('q2','已知 boolean enabled = false，表达式 !enabled || (5 < 2) 的值是否为 true？',((not False) or (5<2)))]
         truth=len(qs)==len(expected) and all(q['item_id']==item and q['prompt']==prompt and q['type']=='boolean' and keys.get(item) is value for q,(item,prompt,value) in zip(qs,expected))
@@ -301,7 +307,7 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
     engine = 'research_generator' if data['mode'] == 'course_generator' else data['mode']
     if data['mode'] == 'course_generator' and v['kind'] not in ('source_text', 'lesson'):
         fail('INVALID_SOURCE_TEXT',422,'请选择教材或课程讲义作为来源')
-    if data.get('practice_focus') and (data.get('resource_kind') != 'exercise' or data.get('difficulty') != 'standard'):
+    if engine == 'research_generator' and data.get('practice_focus') and (data.get('resource_kind') != 'exercise' or data.get('difficulty') != 'standard'):
         fail('INVALID_CONTENT',422)
     if engine not in rules['allowed_generation_modes']:fail('GENERATION_MODE_DISABLED',403,'课程策略禁止此生成方式')
     if data['budget_limit']>rules['maximum_task_budget']:fail('POLICY_BUDGET_EXCEEDED',422)
@@ -320,10 +326,23 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
             fail('RESEARCH_NOT_CONNECTED',503,'仅配置好的联调课程可使用合成生成')
         return await generate_research(course_id,request,actor,db,data,c,v)
     if data['budget_limit']!=0:fail('INVALID_RULE_BUDGET',422,'规则模板不消耗模型预算')
+    focus = data.get('practice_focus')
+    if data.get('extension_practice'):
+        if focus:
+            fail('INVALID_CONTENT', 422)
+        focus = 'extension'
+    if focus and (plan or data.get('foundation_practice')):
+        fail('INVALID_CONTENT', 422)
+    if focus == 'boundary_condition':
+        focus = 'boundary_omission'
     async def change():
         await current_policy(db,actor,course_id,data['policy_version_id'])
         b.matching(request,b.course_etag(c));task=str(uuid4());resource=str(uuid4());version=str(uuid4())
-        if plan:
+        if focus:
+            from src.education.practice_templates import make_practice
+            content, restricted = await make_practice(db, actor, course_id, v, data['knowledge_point_ids'], focus)
+            await content_valid(db, actor, course_id, content, restricted)
+        elif plan:
             instructions = data.get('requirement','').strip() if 'distribution' in plan and not saved else ''
             content, restricted = await offline_assessment(db, actor, v, data['knowledge_point_ids'], plan, saved, instructions)
             await content_valid(db, actor, course_id, content, restricted)
@@ -331,7 +350,7 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
             content={'title':'Java 布尔表达式判断练习','body_text':'固定 Java 布尔表达式规则模板；所选资料仅建立来源关联，未进行语义生成。请选择每个表达式的结果。','questions':[{'item_id':'q1','type':'boolean','prompt':'已知 int a = 7, b = 3，表达式 a > b && b > 0 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'},{'item_id':'q2','type':'boolean','prompt':'已知 boolean enabled = false，表达式 !enabled || (5 < 2) 的值是否为 true？','maximum_score':50,'knowledge_point_ids':data['knowledge_point_ids'],'language':'java'}],'knowledge_point_ids':data['knowledge_point_ids'],'source_refs':[{'resource_version_id':str(v['id']),'locator':'课程资料','content_hash':v['content_hash']}]}
             if data.get('foundation_practice'):
                 point = await b.one(db, "SELECT code FROM ea.knowledge_point WHERE id=:id", id=data['knowledge_point_ids'][0])
-                if len(data['knowledge_point_ids']) != 1 or point['code'] != 'java.condition':
+                if len(data['knowledge_point_ids']) != 1 or point['code'] not in ('java.condition', 'java.boolean'):
                     fail('INVALID_KNOWLEDGE_POINTS', 422)
                 for question in content['questions']:
                     question['difficulty'] = 'foundation'
@@ -342,7 +361,8 @@ async def generate(course_id:int,request:Request,background_tasks:BackgroundTask
             {'rule_template':'java-assessment-v1','model_called':False,'assessment':plan,
              **({'instructions':instructions} if instructions else {}),
              **({'saved_assessment':saved} if saved else {})}
-            if plan else {'rule_template':'java-boolean-v1','model_called':False}),forced=bool(plan or data.get('foundation_practice')) or rules['require_human_review'] or not rules['allow_rule_auto_publish'],actor=actor.principal_id)
+            if plan else {'rule_template':'java-practice-v1','model_called':False,'focus':focus}
+            if focus else {'rule_template':'java-boolean-v1','model_called':False}),forced=bool(plan or focus or data.get('foundation_practice')) or rules['require_human_review'] or not rules['allow_rule_auto_publish'],actor=actor.principal_id)
         return {'task_id':task,'resource_id':resource,'resource_version_id':version}
     result=await b.write_once(db,actor,request,'generation.rule',data,course_id,change)
     return await read_task(UUID(result['task_id']),request,actor,db)
@@ -887,6 +907,12 @@ async def change_binding(binding_id:UUID,request:Request,actor=Depends(require_a
 async def start_attempt(binding_id:UUID,request:Request,actor=Depends(require_actor),db=Depends(get_db_session)):
     data=await payload(request,'AttemptStart');obj=await b.binding_row(db,actor,binding_id)
     if actor.role!='student':fail('SCOPE_DENIED',403)
+    if data.get('personal_practice') and (not data.get('recommendation_id')
+            or not data.get('recommendation_rank') or not data.get('recommended_item_id')
+            or data.get('resubmission_grant_id') or obj['rules_snapshot'].get('personal_practice')):
+        fail('INVALID_REQUEST',422,'个人补练需要当前推荐、题号和普通作答资格')
+    if not data.get('personal_practice') and 'recommended_item_id' in data:
+        fail('INVALID_REQUEST',422)
     # 推荐跳转携带版本，创建草稿的同一事务内再次核验。
     if data.get('recommendation_id'):
         decision = await ri.read_decision(db,actor,obj['course_id'],actor.user_id,UUID(data['recommendation_id']))
@@ -900,6 +926,19 @@ async def start_attempt(binding_id:UUID,request:Request,actor=Depends(require_ac
     async def change():
         current=await b.binding_row(db,actor,binding_id);b.matching(request,b.binding_etag(current))
         rec=b.must(await b.one(db,'SELECT * FROM ea.assignment_recipient WHERE id=:id AND binding_id=:binding AND student_id=:student FOR UPDATE',id=data['recipient_id'],binding=binding_id,student=actor.user_id))
+        if data.get('personal_practice'):
+            item = next((i for i in decision['items']
+                         if str(i['binding_id']) == str(binding_id)
+                         and str(i['recipient_id']) == str(rec['id'])
+                         and i.get('practice',{}).get('rank') == data['recommendation_rank']
+                         and i['practice']['item_id'] == data['recommended_item_id']), None)
+            if item is None:
+                fail('STALE_RECOMMENDATION',409)
+            return await personal.start(db,actor,request,current,item,decision)
+        if current['rules_snapshot'].get('personal_practice'):
+            await personal.assert_available(db,current,actor,lock=True)
+            if data.get('resubmission_grant_id'):
+                fail('INVALID_REQUEST',422,'个人补练不能使用班级补交授权')
         if current['rules_snapshot'].get('exam') and data.get('resubmission_grant_id'):
             fail('INVALID_EXAM_RULES',409,'考试不能使用补交授权')
         opened=await b.one(db,"""SELECT a.id,a.created_at,g.expires_at grant_end,clock_timestamp() checked_at
@@ -947,7 +986,8 @@ async def save_draft(attempt_id:UUID,request:Request,actor=Depends(require_actor
     async def change():
         a=await b.attempt_row(db,actor,attempt_id,True);b.matching(request,b.etag(a['draft_revision']))
         if a['status']!='draft' or data['expected_version']!=a['draft_revision']:fail('VERSION_CONFLICT',409)
-        content=b.must(await b.one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=a['resource_version_id']))['content'];validate_answers(content,data['draft'])
+        content=b.must(await b.one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=a['resource_version_id']))
+        validate_answers(personal.project(content,a.get('personal_practice'))['content'],data['draft'])
         await b.record_draft_edits(db, actor, a, data['draft'])
         saved=await b.one(db,'UPDATE ea.attempt SET draft=CAST(:draft AS jsonb),draft_revision=draft_revision+1,updated_at=clock_timestamp() WHERE id=:id RETURNING updated_at',draft=b.canonical(data['draft']),id=attempt_id)
         b.check_deadline(a['expires_at'],saved['updated_at'])
@@ -1003,7 +1043,9 @@ async def evaluate(submission_id:UUID,request:Request,actor=Depends(require_acto
     async def change():
         current=await b.submission_row(db,actor,submission_id,'submission.grade',True);history=await b.grades(db,submission_id);b.matching(request,b.etag(history[0]['revision'] if history else 0))
         rubric=b.must(await b.one(db,'SELECT maximum_score FROM ea.rubric_version WHERE id=:id',id=current['rubric_version_id']))
-        content=b.must(await b.one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=current['resource_version_id']))['content'];questions={q['item_id']:q for q in content['questions']}
+        content=b.must(await b.one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=current['resource_version_id']))
+        content=personal.project(content, (current.get('rules_snapshot') or {}).get('personal_practice'))['content']
+        questions={q['item_id']:q for q in content['questions']}
         if data['maximum_score']!=rubric['maximum_score'] or data['score']>data['maximum_score']:fail('RUBRIC_SCALE_MISMATCH',422)
         scores=data['item_scores'];ids=[x['item_id'] for x in scores]
         if set(ids)!=set(questions) or len(ids)!=len(set(ids)) or abs(sum(x['score'] for x in scores)-data['score'])>0.0001:fail('INVALID_ITEM_SCORES',422,'分项评分应覆盖所有题目且总分一致')
@@ -1164,6 +1206,9 @@ async def open_decision_exercise(course_id:int, student_id:int, version_id:UUID,
         if not 1 <= pos <= len(questions) or questions[pos-1]['item_id'] != detail['item_id']:
             fail('EXERCISE_UNAVAILABLE', 404)
         result['recommended_position'] = pos
+        result['personal_available'] = (item['start_option']['kind'] == 'normal'
+            and not result.get('duration_minutes') and not result.get('personal_practice')
+            and (result['question_content'].get('assessment') or {}).get('kind') != 'exam')
     return result
 
 
@@ -1215,6 +1260,7 @@ async def evidence(evidence_id:UUID,request:Request,actor=Depends(require_actor)
         WHERE g.id=:id""",id=e['grade_revision_id']))
     submission=await b.submission_row(db,actor,g['submission_id'],'evidence.read')
     version=b.must(await b.one(db,'SELECT content FROM ea.resource_version WHERE id=:id',id=submission['resource_version_id']))
+    version=personal.project(version,(submission.get('rules_snapshot') or {}).get('personal_practice'))
     grades=await b.grades(db,submission['id'])
     if not grades or grades[0]['id'] != e['grade_revision_id']:
         fail('STALE_EVIDENCE',409)

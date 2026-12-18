@@ -18,6 +18,7 @@ async def _approved(db, actor, course, bindings):
         JOIN ea.content_check c ON c.id=pub.review_id AND c.resource_version_id=v.id
              AND c.policy_version_id=pub.policy_version_id
         WHERE ab.org_id=:org AND ab.course_id=:course AND ab.id=ANY(CAST(:bindings AS uuid[]))
+          AND ab.rules_snapshot->'personal_practice' IS NULL
           AND (v.content->'assessment'->>'kind') IS DISTINCT FROM 'exam'
           AND (v.source_manifest->'assessment'->>'kind') IS DISTINCT FROM 'exam'
           AND r.kind='exercise' AND COALESCE(v.source_manifest->>'resource_kind','exercise')='exercise'

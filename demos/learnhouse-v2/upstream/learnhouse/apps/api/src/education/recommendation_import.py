@@ -191,18 +191,26 @@ async def _decision_row(db, actor, course, student, version):
                        event=EVENT, org=actor.org_id, course=course, student=student)
 
 
+def _gap_outcomes(sequence):
+    # A strong learner waiting for a cross-concept task has a genuine bank gap.
+    # A diagnosis without evidence must not create a new teaching assignment.
+    return [outcome for outcome in sequence.get('outcomes', [])
+            if outcome['state'] == 'no_content'
+            or (outcome['state'] == 'deferred' and outcome['strategy'] == 'extension')]
+
+
 async def teacher_bank_gap(db, actor, course, student, profile_id):
     """仅向教师返回缺题目标，不传递学生原始证据。"""
     if actor.role != 'teacher' or not profile_id:
         return None
     await require_course(db, actor, course, action='profile.read', student_id=student)
     decision = await _decision_row(db, actor, course, student, None)
-    if not decision or str(decision['profile_version_id']) != str(profile_id):
+    if not decision:
         return None
     selection = decision['payload']
     if 'practice_sequence' in selection:
-        missing = [o['concept_id'] for o in selection['practice_sequence']['outcomes']
-                   if o['state'] == 'no_content']
+        gaps = _gap_outcomes(selection['practice_sequence'])
+        missing = [o['concept_id'] for o in gaps]
     else:
         missing = [] if selection['resources'] else selection['concept_ids']
     if selection['decision'] == 'insufficient_evidence' or not missing:
@@ -212,13 +220,20 @@ async def teacher_bank_gap(db, actor, course, student, profile_id):
         ORDER BY version DESC LIMIT 1""", org=actor.org_id, course=course, student=student)
     if not profile or profile_blocked(profile) or str(profile['id']) != str(profile_id):
         return None
+    if (str(decision['profile_version_id']) != str(profile_id)
+            and not await same_grade_inputs(db, profile, decision['profile_version_id'])):
+        return None
     _, live = await evidence_scope(db, profile)
     if set(live) != {str(entry['evidence_id']) for entry in profile['evidence_manifest']}:
         return None
     gap = {'concept_ids': missing}
     if 'practice_sequence' in selection:
-        gap['details'] = [_gap_detail(o) for o in selection['practice_sequence']['outcomes']
-                          if o['state'] == 'no_content']
+        points = {n['concept_id']: n.get('knowledge_point_id')
+                  for n in (selection.get('practice_plan') or {}).get('needs', [])}
+        gap['details'] = [_gap_detail(o) for o in gaps]
+        for detail in gap['details']:
+            if point_id := points.get(detail['concept_id']):
+                detail['knowledge_point_id'] = point_id
         if selection.get('practice_plan'):
             gap['recommendation_id'] = str(decision['id'])
     return gap
@@ -368,7 +383,7 @@ async def teacher_trace(db, actor, profile, visible_ids):
     return None
 
 
-async def same_grade_inputs(db, profile, original_id):
+async def same_grade_inputs(db, profile, original_id, *, replacements=None):
     """Keep an earlier choice only when all grading inputs and diagnoses are still equivalent."""
     if profile.get('trigger_type') not in ('grade_corrected', 'rebuild'):
         return False
@@ -422,7 +437,14 @@ async def same_grade_inputs(db, profile, original_id):
                 for r in rows if str(r['id']) in ids}
 
     old_inputs, new_inputs = grade_inputs(before), grade_inputs(after)
-    return len(old_inputs) == len(before) and old_inputs == new_inputs
+    if len(old_inputs) != len(before) or old_inputs != new_inputs:
+        return False
+    if replacements is not None:
+        by_source = {(r['submission_id'], r['knowledge_point_id']): str(r['id'])
+                     for r in rows if str(r['id']) in after}
+        replacements.update({str(r['id']): by_source[r['submission_id'], r['knowledge_point_id']]
+                             for r in rows if str(r['id']) in before})
+    return True
 
 
 async def _profile_practice(db, actor, profile, current, points, version):
@@ -666,11 +688,11 @@ async def _save_selection(db, actor, course, student, profile, task_id, refs, de
     pins = sequence.pop('items')
     if previous:
         # 只在缺口减少且未丢失原目标时生成新版本。
-        remaining = {o['concept_id'] for o in sequence['outcomes'] if o['state'] == 'no_content'}
+        remaining = {o['concept_id'] for o in _gap_outcomes(sequence)}
         covered = {o['concept_id'] for o in decision['practice_sequence']['outcomes']
                    if o['state'] in ('ready', 'covered')}
         current = {o['concept_id'] for o in sequence['outcomes'] if o['state'] in ('ready', 'covered')}
-        if not remaining < previous or not covered <= current:
+        if not remaining < previous or not (covered | (previous - remaining)) <= current:
             return {'updated': False}
     dates = await b.rows(db, '''SELECT id,observed_at FROM ea.evidence_event
         WHERE org_id=:org AND course_id=:course AND student_id=:student
@@ -721,6 +743,10 @@ async def _save_selection(db, actor, course, student, profile, task_id, refs, de
 
 def _gap_detail(outcome):
     code, strategy = outcome['concept_id'], outcome['strategy']
+    if strategy == 'extension':
+        return dict(concept_id=code, question_types=['code_text'], difficulty='hard',
+                    error_type=None, strategy=strategy,
+                    requirement='请设计一道进阶 Java 编程题，在同一题中综合运用目标知识点和另一项知识点，附临界值样例、参考解和评分标准。')
     if strategy == 'targeted':
         types, level, focus = ['code_text'], 'standard', 'boundary_condition'
         goal = '请设计新的 Java 编程练习，重点考查边界值、等号归属及相邻值，提供边界测试样例。'
@@ -745,6 +771,31 @@ def _gap_detail(outcome):
                 error_type=focus, requirement=goal, strategy=strategy)
 
 
+def _refresh_gap_evidence(profile, snap, records, replacements):
+    """Rebind a copy to equivalent effective grades. Never rewrite the old decision."""
+    from recommendation.profile_handoff import apply_profile
+    by_events = {frozenset(ids): rid for rid, ids in records.items()}
+    citations = {}
+    for old_ids in snap['evidence_refs'].values():
+        ids = frozenset(replacements.get(old) for old in old_ids)
+        if not ids or ids not in by_events:
+            fail('STALE_EVIDENCE', 409)
+        citations[by_events[ids]] = sorted(ids)
+    original = snap['practice_plan']
+    version = str(profile['id'])
+    plan = dict(original, profile_version_id=version)
+    if any(need.get('v2') for need in original['needs']):
+        plan['needs'] = [dict(concept_id=n['concept_id']) for n in original['needs']]
+        apply_profile(plan, profile, set(citations))
+        if any(n.get('strategy') != old['strategy'] for n, old in zip(plan['needs'], original['needs'])):
+            fail('STALE_PROFILE', 409)
+    elif citations != snap['evidence_refs']:
+        fail('STALE_EVIDENCE', 409)
+    snap.update(previous_profile_version_id=snap['profile_version_id'], profile_version_id=version,
+                profile_version=profile['version'], practice_plan=plan, evidence_refs=citations,
+                research_evidence_ids=list(citations))
+
+
 async def rematch_gap(db, teacher, course, student, version):
     """按最新授权重新选题，保留原任务、原决策和旧快照。"""
     from src.education.recommendation_grades import _student_actor
@@ -761,14 +812,21 @@ async def rematch_gap(db, teacher, course, student, version):
     row = await _decision_row(db, actor, course, student, None)
     if not row or str(row['id']) != str(version):
         fail('STALE_RECOMMENDATION', 409)
-    if not profile or profile_blocked(profile) or str(row['profile_version_id']) != str(profile['id']):
+    if not profile or profile_blocked(profile):
         fail('STALE_PROFILE', 409)
     snap = dict(row['payload'])
-    missing = {o['concept_id'] for o in snap.get('practice_sequence', {}).get('outcomes', [])
-               if o['state'] == 'no_content'}
+    changed = str(row['profile_version_id']) != str(profile['id'])
+    replacements = {}
+    if changed and not await same_grade_inputs(db, profile, row['profile_version_id'], replacements=replacements):
+        fail('STALE_PROFILE', 409)
+    missing = {o['concept_id'] for o in _gap_outcomes(snap.get('practice_sequence', {}))}
     if not missing or not snap.get('practice_plan'):
         fail('STALE_RECOMMENDATION', 409)
     records, live = await evidence_scope(db, profile)
+    if set(live) != {str(e['evidence_id']) for e in profile['evidence_manifest']}:
+        fail('STALE_EVIDENCE', 409)
+    if changed:
+        _refresh_gap_evidence(profile, snap, records, replacements)
     if any(set(ids) != records.get(rid) or not set(ids).issubset(live)
            for rid, ids in snap['evidence_refs'].items()):
         fail('STALE_EVIDENCE', 409)

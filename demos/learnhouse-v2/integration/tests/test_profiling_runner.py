@@ -60,6 +60,7 @@ def _load_business_module(allow_evidence_read_fn):
 
     src_pkg = types.ModuleType("src")
     edu_pkg = types.ModuleType("src.education")
+    edu_pkg.__path__ = [str(EDUCATION_DIR)]
     sec_mod = types.ModuleType("src.education.security")
 
     async def _require_course(db, actor, course_id, action=None, class_id=None, student_id=None):
@@ -74,7 +75,7 @@ def _load_business_module(allow_evidence_read_fn):
     sec_mod.allowed_class_ids = lambda *a, **k: []
     sec_mod.fail = _fail
 
-    saved = {k: sys.modules.get(k) for k in ("fastapi", "fastapi.encoders", "src", "src.education", "src.education.security", "src.education.business")}
+    saved = {k: sys.modules.get(k) for k in ("fastapi", "fastapi.encoders", "src", "src.education", "src.education.security", "src.education.business", "src.education.personal_practice")}
     sys.modules["fastapi"] = fastapi_mod
     sys.modules["fastapi.encoders"] = encoders_mod
     sys.modules["src"] = src_pkg

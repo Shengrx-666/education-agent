@@ -88,6 +88,7 @@ class ThreeStudentRounds(unittest.IsolatedAsyncioTestCase):
         if followup:
             content, restricted = draft['content'], draft['restricted_content']
             # 在教师修订版本中指定真实边界场景，标签不从学生分数推导。
+            content['questions'][1]['error_tags'] = ['concept_misconception']
             content['questions'][3].update(
                 prompt='实现 static int fee(int weight)。重量为正整数。重量不超过 3 时返回 5，'
                        '不超过 8 时返回 9，其余返回 15。注意检查重量恰好为 3 和 8 的情况。',
@@ -130,7 +131,7 @@ class ThreeStudentRounds(unittest.IsolatedAsyncioTestCase):
         answers = {a['item_id']: a['value'] for a in draft['restricted_content']['answers']}
         return binding['id'], answers
 
-    async def submit(self, uid, sheet, suggestion=None):
+    async def submit(self, uid, sheet, suggestion=None, *, personal=False):
         student = self.students[uid]
         binding, key = sheet
         path = '/bindings/' + binding
@@ -140,6 +141,9 @@ class ThreeStudentRounds(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(opened['id'], binding)
             self.assertEqual(opened['recommended_position'], primary['practice']['position'])
             options = dict(recommendation_id=suggestion['id'], recommendation_rank=primary['practice']['rank'])
+            if personal:
+                self.assertTrue(opened['personal_available'])
+                options.update(personal_practice=True, recommended_item_id=primary['practice']['item_id'])
         else:
             opened = await self.request(student, path)
             options = {}
@@ -243,6 +247,139 @@ class ThreeStudentRounds(unittest.IsolatedAsyncioTestCase):
                   f"{dims['long_term_performance']['overall_trend']} {need['strategy']} "
                   f"{view['state']} primary={primary}")
         return view, teacher_view, need
+
+    async def test_pausing_source_stops_private_draft_and_resuming_preserves_it(self):
+        self.initial = await self.prepare(False)
+        source, values = await self.prepare(True)
+        first = await self.submit(2, self.initial)
+        await self.grade(2, first, initial=True)
+        view, _, _ = await self.recommend(2, 1)
+        student = self.students[2]
+        item, = [i for i in view['items'] if i['practice']['primary']]
+        opened = await self.request(student, item['open_api_path'])
+        binding = '/bindings/' + source
+        options = dict(recipient_id=opened['recipient']['id'], personal_practice=True,
+                       recommended_item_id='q2', recommendation_id=view['id'],
+                       recommendation_rank=item['practice']['rank'])
+        draft = await self.request(student, binding+'/attempts', options, opened['etag'])
+        path = '/attempts/' + draft['id']
+        saved = await self.request(student, path+'/draft', dict(expected_version=0, draft=dict(
+            answers=[dict(item_id='q2', value=values['q2'])])), draft['etag'], method='PUT')
+        paused = await self.request(self.teacher, binding, dict(status='paused', reason='题目待复核'),
+                                    opened['etag'], method='PATCH')
+        private = await self.request(student, '/bindings/'+draft['binding_id'])
+        self.assertEqual(private['content_access'], 'withdrawn')
+        self.assertFalse(private['question_content'])
+        await self.request(student, path, expected=409)
+        await self.request(student, path+'/submissions', dict(answer_hash=saved['draft_hash'],
+            expected_version=saved['draft_revision']), saved['etag'], expected=409)
+        await self.request(self.teacher, binding, dict(status='assigned', reason='复核完成'),
+                           paused['etag'], method='PATCH')
+        self.assertEqual((await self.request(student, path))['draft'],saved['draft'])
+
+    async def test_personal_practice_targets_only_the_recommended_item(self):
+        from jsonschema import Draft202012Validator
+        self.initial = await self.prepare(False)
+        source, answers = await self.prepare(True)
+        records, originals = {}, {}
+        for uid in (2, 3):
+            first = await self.submit(uid, self.initial)
+            before = await self.grade(uid, first, initial=True)
+            view, teacher, need = await self.recommend(uid, 1)
+            originals[uid] = first, before, view
+        for uid, item_id in ((2, 'q2'), (3, 'q4')):
+            student = self.students[uid]
+            first, before, view = originals[uid]
+            selected, = [x for x in view['items'] if x['practice']['primary']]
+            opened = await self.request(student, selected['open_api_path'])
+            self.assertTrue(opened['personal_available'])
+            self.assertEqual(selected['practice']['item_id'], item_id)
+            options = dict(recipient_id=opened['recipient']['id'], personal_practice=True,
+                           recommended_item_id=item_id, recommendation_id=view['id'],
+                           recommendation_rank=selected['practice']['rank'])
+            create = '/bindings/' + source + '/attempts'
+            await self.request(student, create, dict(options, recommended_item_id='q3'), opened['etag'], expected=409)
+            await self.request(student, create, dict(options, resubmission_grant_id=source), opened['etag'], expected=422)
+            draft = await self.request(student, create, options, opened['etag'])
+            self.assertEqual(draft['id'], (await self.request(student, create, options, opened['etag']))['id'])
+            self.assertTrue(draft['personal_practice'])
+            self.assertNotEqual(draft['binding_id'], source)
+            self.assertEqual([q['item_id'] for q in draft['question_content']['questions']], [item_id])
+            self.assertNotIn('origin_issues', json.dumps(draft))
+            self.assertNotIn('error_tags', json.dumps(draft))
+            path = '/attempts/' + draft['id']
+            private_path = '/bindings/' + draft['binding_id']
+            await self.request(self.students[4], private_path, expected=403)
+            await self.request(self.students[4], path, expected=403)
+            private = await self.request(self.teacher, private_path)
+            self.assertEqual([r['student_id'] for r in private['recipients']], [uid])
+            self.assertEqual(len(private['answer_key']['answers']), 1)
+            self.assertEqual(private['maximum_score'], 2 if uid == 2 else 10)
+            await self.request(student, path+'/draft', dict(expected_version=0, draft=dict(
+                answers=[dict(item_id='q3', value='not included')])),draft['etag'],expected=422,method='PUT')
+            saved = await self.request(student, path+'/draft', dict(expected_version=0, draft=dict(
+                answers=[dict(item_id=item_id, value=answers[item_id])])),draft['etag'],method='PUT')
+            resumed = await self.request(student, path)
+            self.assertEqual(resumed['draft'], saved['draft'])
+            receipt = await self.request(student, path+'/submissions',
+                dict(answer_hash=saved['draft_hash'],expected_version=saved['draft_revision']),saved['etag'])
+            submission = '/submissions/' + receipt['submission_id']
+            if uid == 3:
+                self.assertEqual(receipt['evaluation_state'], 'needs_teacher')
+                await self.mark_program(submission, 10)
+            else:
+                self.assertEqual(receipt['evaluation_state'], 'effective')
+            for actor in (student, self.teacher):
+                submitted = await self.request(actor, submission)
+                self.assertTrue(submitted['personal_practice'])
+                self.assertEqual(submitted['effective_grade']['score'], private['maximum_score'])
+                self.assertEqual([q['item_id'] for q in submitted['question_content']['questions']], [item_id])
+            original = await self.request(student, '/bindings/' + source)
+            self.assertEqual(len(original['question_content']['questions']), 4)
+            self.assertEqual(original['own_submission_ids'], [])
+            self.assertEqual(original['recipient']['attempts'], [])
+            self.assertNotIn('answer_key', await self.request(student,private_path))
+            learning = f'{COURSE}/students/{uid}/learning-state'
+            outcomes = (await self.request(self.teacher, learning))['practice_outcomes']
+            self.assertTrue(outcomes)
+            self.assertEqual(outcomes[0]['status'], 'improved', outcomes)
+            self.assertEqual(outcomes[0]['after']['item_id'], item_id)
+            student_result = (await self.request(student, learning))['practice_outcomes']
+            self.assertEqual(student_result[0]['status'], 'improved')
+            self.assertNotIn('evidence_id', json.dumps(student_result))
+            self.assertNotIn('before', student_result[0])
+            schema = self.b.SCHEMAS
+            for record in (student_result, outcomes):
+                Draft202012Validator({**schema, '$ref':'#/components/schemas/LearningStateView/properties/practice_outcomes'}).validate(record)
+            if os.getenv('EA_QA_ROUNDS_SUMMARY') == '1':
+                print(f'个人补练 {LABELS[uid]} {item_id} {private["maximum_score"]}分 {outcomes[0]["status"]}')
+            records[uid] = (private['id'], first, before, submission, learning)
+        self.assertNotEqual(records[2][0], records[3][0])
+        for uid in (2, 3, 4):
+            overview = await self.request(self.students[uid], COURSE)
+            shown = [b['id'] for b in overview['bindings'] if b.get('personal_practice')]
+            self.assertEqual(shown, [records[uid][0]] if uid in records else [])
+        _, first, before, submission, learning = records[3]
+        await self.grade(3, first, initial=True, previous=before)
+        current = await self.request(self.teacher, learning)
+        self.assertEqual(current['practice_outcomes'][0]['status'], 'improved')
+        await self.mark_program(submission, 6, previous=(await self.request(self.teacher, submission))['effective_grade'])
+        current = await self.request(self.teacher, learning)
+        self.assertEqual(current['practice_outcomes'][0]['status'], 'recurring')
+        self.assertEqual(current['practice_outcomes'][0]['after']['score'], 6)
+
+    async def mark_program(self, path, score, previous=None):
+        revision = previous['revision'] if previous else 0
+        tag = self.b.etag(revision)
+        row = dict(item_id='q4',score=score,feedback='正确' if score == 10 else '仍然遗漏等号')
+        if score < 10:
+            row['boundary_issue'] = '边界条件遗漏，重量恰好为 3 时未包含等号'
+        evaluation = await self.request(self.teacher, path+'/evaluations',dict(
+            source='teacher', maximum_score=10,score=score,feedback='核对分支',reason='核对临界值',
+            item_scores=[row],based_on_ai_evaluation_id=None),tag)
+        return await self.request(self.teacher,path+'/grade-revisions',dict(
+            evaluation_id=evaluation['id'],expected_version=revision,
+            supersedes_id=previous['id'] if previous else None,reason='按量规审核'),tag)
 
     async def test_two_rounds_then_regrade_initial(self):
         self.initial = await self.prepare(False)

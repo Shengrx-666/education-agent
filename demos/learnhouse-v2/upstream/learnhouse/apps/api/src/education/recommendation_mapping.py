@@ -80,7 +80,9 @@ async def resolve_exercises(db, actor, course_id, concept_ids, *, binding_id=Non
                v.source_manifest->>'difficulty' AS _difficulty,
                EXISTS(SELECT 1 FROM ea.attempt prev WHERE prev.org_id=ab.org_id
                    AND prev.course_id=ab.course_id AND prev.student_id=rec.student_id
-                   AND prev.resource_version_id=v.id AND prev.status='submitted') AS _practiced,
+                   AND prev.resource_version_id=v.id AND prev.status='submitted'
+                   AND NOT EXISTS (SELECT 1 FROM ea.assignment_binding own WHERE own.id=prev.binding_id
+                                   AND own.rules_snapshot->'personal_practice' IS NOT NULL)) AS _practiced,
                ab.publication_event_id, {b.BINDING_TITLE_SQL} AS title,
                (SELECT jsonb_object_agg(code,id) FROM targets) AS knowledge_point_ids,
                ab.opens_at AS _opens_at, ab.due_at AS _due_at,
@@ -108,7 +110,7 @@ async def resolve_exercises(db, actor, course_id, concept_ids, *, binding_id=Non
         WHERE ab.org_id=:org AND ab.course_id=:course AND rec.student_id=:student
           AND ab.usergroup_id=ANY(CAST(:classes AS integer[]))
           AND (CAST(:binding AS uuid) IS NULL OR ab.id=CAST(:binding AS uuid))
-          AND ab.status='assigned'
+          AND ab.status='assigned' AND ab.rules_snapshot->'personal_practice' IS NULL
           AND r.kind='exercise' AND r.archived_at IS NULL
           AND COALESCE(v.content->>'resource_purpose','practice')='practice'
           AND COALESCE(v.source_manifest->>'resource_purpose','practice')='practice'

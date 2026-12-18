@@ -43,6 +43,7 @@ import {
 } from '@/design'
 import { api, ApiError, RecordData as D, items, date, label } from './api'
 import ResearchPreview from './ResearchPreview'
+import { TeacherFocus, TeacherSubmissions, trendLabel } from './TeacherOverview'
 import './education.css'
 
 const base = '/education'
@@ -608,7 +609,8 @@ function Workspace(props: WorkspaceProps) {
   }
   if (sub === 'courses' && id)
     return (
-      <Course role={role} id={id} tab={tab} session={session} notify={notify} />
+      <Course role={role} id={id} tab={tab} session={session} notify={notify}
+        learner={tab === 'learners' ? parts[4] : undefined} />
     )
   if (sub === 'resources' && id)
     return <Resource role={role} id={id} notify={notify} />
@@ -803,6 +805,7 @@ function Home({
 }
 
 function Course({
+  learner,
   role,
   id,
   tab,
@@ -812,6 +815,7 @@ function Course({
   role: string
   id: string
   tab: string
+  learner?: string
   session: D
   notify: (s: string) => void
 }) {
@@ -864,7 +868,7 @@ function Course({
               role={role}
             />
           )}
-          {tab === 'learners' && <Learners course={d} role={role} />}
+          {tab === 'learners' && <Learners course={d} role={role} learner={learner} />}
           {tab === 'settings' && (
             <CourseSettings course={d} reload={state.reload} notify={notify} />
           )}
@@ -880,8 +884,8 @@ function Course({
                 <StatCard
                   icon={<ClipboardText size={22} />}
                   iconClass="bg-neutral-100 text-neutral-600"
-                  label="已布置作业"
-                  value={d.bindings?.length || 0}
+                  label="班级作业"
+                  value={d.bindings?.filter((b: D) => !b.personal_practice).length || 0}
                 />
                 <StatCard
                   icon={<UsersThree size={22} />}
@@ -966,33 +970,39 @@ function Course({
           )}
           {['overview', 'assignments'].includes(tab) && (
             <>
-              <h2>课程作业</h2>
               {d.bindings?.length ? (
-                <Panel divided>
-                  {d.bindings.map((b: D) => (
-                    <div key={b.id || b.binding_id} className="edu-list-row">
-                      <div>
-                        <h3>{b.title}</h3>
-                        <p>
-                          <Clock className="inline me-1" />
-                          截止 {date(b.due_at)}
-                        </p>
+                [false, true].map((personal) => {
+                  const rows = d.bindings.filter((b: D) => !!b.personal_practice === personal)
+                  if (!rows.length) return null
+                  return (
+                    <Panel divided key={personal ? 'personal' : 'class'}>
+                      <div className="edu-list-row">
+                        <div>
+                          <h2>{personal ? '个人补练' : '班级作业'} · {rows.length}</h2>
+                          {personal && <p>根据学习建议单独练习，每题独立计分。班级作业仍需按要求提交。</p>}
+                        </div>
                       </div>
-                      <div className="actions">
-                        <Tag value={b.status} />
-                        <Link
-                          className={buttonClass('secondary', 'sm')}
-                          href={pathFor(
-                            role,
-                            `/bindings/${b.id || b.binding_id}`
-                          )}
-                        >
-                          {role === 'teacher' ? '查看提交' : '查看作业'}
-                        </Link>
-                      </div>
-                    </div>
-                  ))}
-                </Panel>
+                      {rows.map((b: D) => (
+                        <div key={b.id || b.binding_id} className="edu-list-row">
+                          <div>
+                            <h3>{personal && role === 'teacher' && b.recipients?.[0]?.display_name
+                              ? b.recipients[0].display_name + ' · ' : ''}{b.title}</h3>
+                            <p><Clock className="inline me-1" /> 截止 {date(b.due_at)}</p>
+                          </div>
+                          <div className="actions">
+                            {role === 'student' && personal && b.own_submission_ids?.length
+                              ? <StatusPill status="success">已提交</StatusPill>
+                              : <Tag value={b.status} />}
+                            <Link className={buttonClass('secondary', 'sm')}
+                              href={pathFor(role, '/bindings/' + (b.id || b.binding_id))}>
+                              {role === 'teacher' ? '查看提交' : personal ? '查看补练' : '查看作业'}
+                            </Link>
+                          </div>
+                        </div>
+                      ))}
+                    </Panel>
+                  )
+                })
               ) : (
                 <Blank
                   title="还没有布置作业"
@@ -1180,12 +1190,23 @@ function Generator({
   const courses = useRemote('/courses')
   const executeCapability = d.capabilities?.find((value: D) => value.key === 'generation_execute')
   const fixtureCapability = d.capabilities?.some((value: D) => value.key === 'generation_fixture')
-  const point = gap && (d.knowledge_points || []).filter((k: D) => k.code === gap.concept_id)
+  const points = d.knowledge_points || []
+  const point = gap && points.filter((k: D) => k.code === gap.concept_id &&
+      (!gap.knowledge_point_id || gap.knowledge_point_id === k.id))
     .sort((a: D, b: D) => b.version - a.version)[0]
   const canExecute = executeCapability?.concept_codes?.includes(gap?.concept_id)
   const basicGap = gap?.strategy === 'foundation' || gap?.difficulty === 'basic'
-  const prefillMode = basicGap ? 'rule_template'
-    : canExecute ? 'execute' : fixtureCapability ? 'fixture' : 'rule_template'
+  const extension = gap?.strategy === 'extension'
+  const javaPair = ['java.condition', 'java.boolean']
+  const partner = extension && javaPair.includes(point?.code) && points
+    .filter((k: D) => k.code !== point.code && javaPair.includes(k.code))
+    .sort((a: D, b: D) => b.version - a.version)[0]
+  const focus = ['boundary_condition', 'boundary_omission', 'syntax_error', 'output_format_error']
+    .includes(gap?.error_type) ? gap?.error_type : undefined
+  const offlineGap = extension ? !!partner : gap && (point?.code === 'java.condition' ||
+    (basicGap && point?.code === 'java.boolean'))
+  const prefillMode = offlineGap ? 'rule_template'
+    : canExecute ? 'execute' : !extension && fixtureCapability ? 'fixture' : 'rule_template'
   const router = useRouter(),
     sources = (d.resources || []).filter(
       (r: D) => r.kind === 'source_text' || r.kind === 'lesson'
@@ -1193,7 +1214,7 @@ function Generator({
     [source, setSource] = useState(sources[0]?.id || ''),
     [requirement, setRequirement] = useState(gap?.requirement ?? ''),
     [selected, setSelected] = useState<string[]>(
-      gap ? (point ? [point.id] : []) : (d.knowledge_points || []).filter((point: D) =>
+      gap ? (point ? [point.id, ...(partner ? [partner.id] : [])] : []) : (d.knowledge_points || []).filter((point: D) =>
         !executeCapability || executeCapability.concept_codes?.includes(point.code)).map((point: D) => point.id)
     ),
     [busy, setBusy] = useState(false),
@@ -1222,17 +1243,20 @@ function Generator({
   const count = sections.reduce((sum, row) => sum + row.count, 0)
   const total = sections.reduce((sum, row) => sum + row.count * row.points, 0)
   const kindLabel = layout === 'exam' ? '试卷' : '练习'
-  if (gap && (!point || (!executeMode && point.code !== 'java.condition') ||
-      (gap.question_types?.includes('code_text') && !executeMode && !fixtureMode) ||
-      (['syntax_error', 'output_format_error'].includes(gap.error_type) && !executeMode)))
-    return <Notice>当前课程没有适配该目标的生成方式，请检查现有题库或联系课程管理员。</Notice>
-  const eligibleTargets = (d.knowledge_points || []).filter(
-    (point: D) => executeMode ? executeCapability?.concept_codes?.includes(point.code)
-      : fixtureMode ? point.code === 'java.condition'
-        : !offline || ['java.boolean', 'java.condition'].includes(point.code)
-  )
+  if (gap && (!point || (!executeMode && !offlineGap && (!fixtureMode || point.code !== 'java.condition'))))
+    return <Notice>{extension
+      ? '进阶练习需要两个知识点。离线模板需要课程中同时有条件分支和布尔表达式，请补齐知识点或选用已审核的综合题。'
+      : '当前课程没有适配该目标的生成方式，请检查现有题库或联系课程管理员。'}</Notice>
+  const eligibleTargets = points.filter((k: D) => {
+    if (gap && k.code === point.code) return k.id === point.id
+    if (executeMode) return executeCapability?.concept_codes?.includes(k.code)
+    if (extension) return k.id === partner?.id
+    return fixtureMode ? k.code === 'java.condition' : !offline || javaPair.includes(k.code)
+  })
   const targets = selected.filter((id) => eligibleTargets.some((point: D) => point.id === id))
   const issue = !targets.length ? '请至少选择一个目标知识点。'
+    : extension && new Set(eligibleTargets.filter((k: D) => targets.includes(k.id)).map((k: D) => k.code)).size < 2
+      ? '请选择另一个知识点，与原目标共同组成一道编程题。'
     : !configured ? ''
     : !sections.length ? '请至少勾选一种题型。'
     : target && Number(target) !== total ? `当前合计 ${total} 分，请调整至目标总分 ${target} 分。`
@@ -1251,9 +1275,10 @@ function Generator({
         body: {
           ...((fixtureMode || executeMode)
             ? { mode: 'course_generator', run_mode: generationMode, resource_kind: resourceKind, difficulty,
-                ...(gap?.error_type ? { practice_focus: gap.error_type } : {}),
+                ...(focus ? { practice_focus: focus } : {}),
                 max_calls: fixtureMode ? 4 : maxCalls, ...(executeMode ? { confirm_paid: confirmed, ...(configured ? { itemwise: true } : {}) } : {}) }
-            : { mode: 'rule_template', ...(basicGap ? { foundation_practice: true } : {}) }),
+            : { mode: 'rule_template', ...(extension ? { extension_practice: true }
+                : focus ? { practice_focus: focus } : basicGap ? { foundation_practice: true } : {}) }),
           source_version_id: source,
           policy_version_id: d.policy_version_id,
           knowledge_point_ids: targets,
@@ -1284,7 +1309,21 @@ function Generator({
             if (!(event.target instanceof HTMLInputElement) || event.target.name !== 'confirm_paid') setConfirmed(false)
           }}>
           <h2>{gap ? '按缺题目标备课' : '按课程资料备课'}</h2>
-          {gap && !executeMode && <Notice>当前使用固定题目，教学目标不会改变题干。请检查是否与已做练习重复。</Notice>}
+          {gap && !executeMode && <Notice>当前使用固定题目。若学生已做过相同题目，再次生成也不会重复推荐。</Notice>}
+          {extension && <Notice>进阶题需在同一道编程题中考查两个知识点，审核时请核对实际题意。不会改变该生已有成绩。</Notice>}
+          {gap && offlineGap && canExecute && (extension || focus) && (
+            <Field label="补题方式">
+              <select className={INPUT} value={generationMode} onChange={(event) => {
+                setGenerationMode(event.target.value)
+                setSelected([point.id, ...(partner ? [partner.id] : [])])
+                setConfirmed(false)
+                setBudgetLimit('')
+              }}>
+                <option value="rule_template">固定练习 · 免费</option>
+                <option value="execute">按教材调用模型 · 需确认预算</option>
+              </select>
+            </Field>
+          )}
           <p className="edu-muted">
             选择教材和目标知识点，生成练习、试卷或讲义，审核后可发布给班级。
           </p>
@@ -1340,7 +1379,8 @@ function Generator({
                 <label key={k.id} className="edu-inline">
                   <input
                     type="checkbox"
-                    disabled={!!gap} checked={selected.includes(k.id)}
+                    disabled={!!gap && (!extension || !executeMode || k.id === point.id)}
+                    checked={selected.includes(k.id)}
                     onChange={(e) =>
                       setSelected(
                         e.target.checked
@@ -1493,7 +1533,7 @@ function Generator({
           <ListChecks size={25} />
           <h3>生成预览</h3>
         </div>
-        <p>{configured ? (executeMode ? '模型生成' : '离线模板') + ' · ' + kindLabel + ` · ${count} 题 / ${total} 分` : executeMode ? '按教材和教学目标生成' : fixtureMode ? '固定响应的课程样例' : '固定 Java 判断题模板'}</p>
+        <p>{configured ? (executeMode ? '模型生成' : '离线模板') + ' · ' + kindLabel + ` · ${count} 题 / ${total} 分` : executeMode ? '按教材和教学目标生成' : fixtureMode ? '固定响应的课程样例' : extension ? '跨知识点进阶编程题 · 1 题 / 10 分' : focus ? '专项编程题 · 1 题 / 10 分' : '固定 Java 判断题模板'}</p>
         {configured && (
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-lh-ui tabular-nums">
             {sections.map((row) => (
@@ -1511,7 +1551,7 @@ function Generator({
           </dl>
         )}
         <p className="edu-small edu-muted">
-          {configured ? '发布前请逐题核对教材出处、答案和分值。试卷按作业布置，简答题和编程题由教师批阅，平台不运行代码。' : executeMode || fixtureMode ? '讲义发布后可阅读。练习发布并布置后，推荐系统可按画像匹配给学生。' : '规则模板生成两道布尔判断题。'}
+          {configured ? '发布前请逐题核对教材出处、答案和分值。试卷按作业布置，简答题和编程题由教师批阅，平台不运行代码。' : executeMode || fixtureMode ? '讲义发布后可阅读。练习发布并布置后，推荐系统可按画像匹配给学生。' : extension || focus ? '教师按评分标准批阅，系统不运行学生代码。' : '规则模板生成两道布尔判断题。'}
         </p>
         <Notice>
           {executeCapability || fixtureCapability
@@ -2164,6 +2204,24 @@ function BindingForm({
     </Panel>
   )
 }
+// A ranked recommendation may offer one standalone question. The full class
+// assignment stays available at its own URL with its original submission rules.
+function practicePreview(source: D): D {
+  if (!source.personal_available) return source
+  const target = source.question_content?.questions?.[source.recommended_position - 1]
+  if (!target) return source
+  return {
+    ...source,
+    title: '个人补练',
+    description: source.title,
+    question_content: { questions: [target] },
+    maximum_score: target.maximum_score,
+    max_attempts: 1,
+    own_submission_ids: [],
+    answer_key: undefined,
+  }
+}
+
 function Binding({
   role,
   id,
@@ -2194,7 +2252,11 @@ function Binding({
       const option = source ? d.start_option : null
       if (source && (!option || !['normal', 'grant', 'resume'].includes(option.kind)))
         throw new Error('推荐练习的作答资格已变化，请返回课程刷新。')
-      const focus = source && d.recommended_position ? `/${d.recommended_position}` : ''
+      const selected = displayed.personal_available ? displayed.question_content.questions[0] : null
+      if (Boolean(selected) !== Boolean(d.personal_available) ||
+          (selected && selected.item_id !== d.question_content.questions[d.recommended_position - 1]?.item_id))
+        throw new Error('练习已更新，请返回学习建议，重新选择题目。')
+      const focus = selected ? '/1' : source && d.recommended_position ? `/${d.recommended_position}` : ''
       const draft = d.recipient?.attempts?.find((a: D) =>
         a.status === 'draft' && (!source || (option.kind === 'resume' && a.id === option.attempt_id)))
       if (source && option.kind === 'resume' && !draft)
@@ -2209,6 +2271,7 @@ function Binding({
         body: {
           recipient_id: d.recipient.id,
           ...(recommendationId ? { recommendation_id: recommendationId, recommendation_rank: rank } : {}),
+          ...(selected ? { personal_practice: true, recommended_item_id: selected.item_id } : {}),
           resubmission_grant_id: source
             ? option.resubmission_grant_id
             : d.recipient.active_grants?.[0]?.id || null,
@@ -2232,7 +2295,10 @@ function Binding({
   }
   return (
     <AsyncContent state={state}>
-      {(d) => (
+      {(data) => {
+        const d = practicePreview(data)
+        const finished = d.personal_practice && d.own_submission_ids?.length > 0
+        return (
         <Page
           title={d.title}
           subtitle={d.description}
@@ -2264,17 +2330,25 @@ function Binding({
             <>
               <Panel padded className="edu-stack">
                 <h2>{d.recommended_position ? `本次推荐第 ${d.recommended_position} 题` : '完成这次练习'}</h2>
-                {d.recommended_position && <p>进入后会定位到推荐题，提交时仍需完成整份作业。</p>}
+                {d.personal_available ? (
+                  <div className="edu-stack">
+                    <p>只需提交这一题，单独计分，不占用班级作业的作答次数。</p>
+                    <Link className={buttonClass('secondary', 'sm')} href={pathFor('student', `/bindings/${d.id}`)}>
+                      查看原班级作业
+                    </Link>
+                  </div>
+                ) : d.recommended_position && <p>本次继续原作业，提交时需完成整份作业。</p>}
                 {d.duration_minutes > 0 && <Notice>每次限时 {d.duration_minutes} 分钟，开始后持续计时。请在限时和作业截止时间内正式提交。</Notice>}
                 <p>每次提交都会保留记录。请先保存草稿，再确认提交。</p>
                 <div>
                   <Button
                     variant="primary"
                     loading={busy}
-                    disabled={d.status !== 'assigned' || !d.recipient}
+                    disabled={d.status !== 'assigned' || !d.recipient || finished}
                     onClick={() => start(d)}
                   >
-                    {d.recipient?.attempts?.some((a: D) => a.status === 'draft')
+                    {finished ? '已提交补练' : d.personal_available ? '进入个人补练'
+                      : d.recipient?.attempts?.some((a: D) => a.status === 'draft')
                       ? '继续作答'
                       : '开始新的尝试'}
                   </Button>
@@ -2296,7 +2370,7 @@ function Binding({
                   ))}
                 </Panel>
               )}
-              <Questions focusPosition={d.recommended_position} content={d.question_content || { questions: [] }} />
+              <Questions focusPosition={d.personal_available ? 1 : d.recommended_position} content={d.question_content || { questions: [] }} />
               {!!d.answer_key?.answers?.length && (
                 <Panel padded className="edu-stack">
                   <h3>参考答案与解析</h3>
@@ -2309,77 +2383,17 @@ function Binding({
               )}
             </>
           ) : (
-            <>
-              <Panel padded>
-                <h2>学生提交</h2>
-                <p className="edu-small edu-muted">
-                  仅显示当前授权班级中的正式提交，学生私人草稿不展示。
-                </p>
-              </Panel>
-              <AsyncContent state={submissions}>
-                {(s) =>
-                  items(s).length ? (
-                    <Panel divided>
-                      {items(s).map((v: D) => (
-                        <div
-                          className="edu-list-row"
-                          key={v.submission_id || v.receipt?.submission_id}
-                        >
-                          <div>
-                            <h3>
-                              {v.student_name ||
-                                v.display_name ||
-                                `学生 ${v.student_id || v.receipt?.student_id}`}
-                            </h3>
-                            <p>
-                              提交于{' '}
-                              {date(v.accepted_at || v.receipt?.accepted_at)}
-                            </p>
-                          </div>
-                          <div className="actions">
-                            <Tag
-                              value={
-                                v.evaluation_state ||
-                                v.receipt?.evaluation_state ||
-                                'submitted'
-                              }
-                            />
-                            <Link
-                              className={buttonClass('primary', 'sm')}
-                              href={pathFor(
-                                role,
-                                `/submissions/${v.submission_id || v.receipt?.submission_id}`
-                              )}
-                            >
-                              查看与批阅
-                            </Link>
-                          </div>
-                        </div>
-                      ))}
-                    </Panel>
-                  ) : (
-                    <Blank
-                      title="还没有学生提交"
-                      description="学生提交后，可在此查看作答并给出反馈。"
-                    />
-                  )
-                }
-              </AsyncContent>
-              <Panel padded>
-                <h2 className="mb-2">布置范围</h2>
-                {d.recipients?.map((r: D) => (
-                  <div className="edu-list-row" key={r.id}>
-                    <span>{r.display_name || `学生 ${r.student_id}`}</span>
-                    <span className="edu-small edu-muted">
-                      班级 {r.usergroup_id}
-                    </span>
-                  </div>
-                ))}
-              </Panel>
-            </>
+            <AsyncContent state={submissions}>
+              {(s) => (
+                <TeacherSubmissions key={id} binding={d} rows={items(s)}
+                  learnerHref={(uid) => pathFor(role, '/courses/' + d.course_id + '/learners/' + uid)}
+                  submissionHref={(sid) => pathFor(role, '/submissions/' + sid)} />
+              )}
+            </AsyncContent>
           )}
         </Page>
-      )}
+        )
+      }}
     </AsyncContent>
   )
 }
@@ -2476,8 +2490,8 @@ function Attempt({ id, notify, focusPosition }: { id: string; notify: (s: string
     <AsyncContent state={state}>
       {(d) => (
         <Page
-          title={`作答工作区 · 第 ${d.attempt_no} 次尝试`}
-          subtitle="先保存草稿，再提交你的正式作答。"
+          title={d.personal_practice ? '个人补练 · 1 题' : `作答工作区 · 第 ${d.attempt_no} 次尝试`}
+          subtitle={d.personal_practice ? '本题单独记录成绩。班级作业请从课程作业页另行提交。' : '先保存草稿，再提交你的正式作答。'}
           actions={
             <Link
               className={buttonClass('secondary')}
@@ -2701,7 +2715,7 @@ function Submission({
     <AsyncContent state={state}>
       {(d) => (
         <Page
-          title={role === 'teacher' ? '作答批阅与反馈' : '作答结果与反馈'}
+          title={d.personal_practice ? '个人补练 · 作答与反馈' : role === 'teacher' ? '作答批阅与反馈' : '作答结果与反馈'}
           subtitle={`提交于 ${date(d.receipt.accepted_at)} · 回执已保存`}
           actions={
             <Link
@@ -2778,6 +2792,15 @@ function Submission({
                 answers={d.answer_snapshot.answers}
                 readOnly
               />
+              {role === 'student' && d.personal_practice && (
+                <Panel padded className="edu-stack">
+                  <h2>{d.effective_grade ? '补练已评分' : '补练已提交，等待老师批阅'}</h2>
+                  <p>本次补练单独计分，不代替原班级作业。</p>
+                  <div><Link className={buttonClass('secondary', 'sm')} href={pathFor('student', `/courses/${d.course_id}/state`)}>
+                    {d.effective_grade ? '查看补练后的变化' : '查看学习建议'}
+                  </Link></div>
+                </Panel>
+              )}
               {role === 'student' && d.effective_grade && (
                 <Panel padded>
                   <form
@@ -3127,6 +3150,53 @@ function ResearchSuggestion({
   )
 }
 
+function PracticeOutcome({ outcomes, teacher, pointLabel, onEvidence }: {
+  outcomes: D[]
+  teacher: boolean
+  pointLabel: (id: string) => string
+  onEvidence: (id: string) => void
+}) {
+  const labels: Record<string, string> = {
+    improved: '本次有改善',
+    recurring: '同类问题仍在',
+    inconclusive: '还需验证',
+    not_comparable: '暂不可比',
+    no_baseline: '首次观察',
+  }
+  return (
+    <Panel padded>
+      <h2>补练后有什么变化</h2>
+      <p className="edu-small edu-muted mt-2">按练习重点查看最近一次已评分的补练。改分后按最新评分更新。</p>
+      {outcomes.map((row) => (
+        <section key={row.knowledge_point_id + '/' + row.label}
+          className="edu-stack border-b border-lh-border py-lh-stack last:border-0">
+          <div className="edu-inline justify-between">
+            <h3>{pointLabel(row.knowledge_point_id)} · {row.label}</h3>
+            <StatusPill status="neutral">{labels[row.status]}</StatusPill>
+          </div>
+          <p>{row.summary}</p>
+          {teacher && (row.before || row.after) && (
+            <div className="edu-inline">
+              {(['before', 'after'] as const).map((key) => {
+                const mark = row[key]
+                if (!mark) return null
+                const name = key === 'before' ? '原题' : '补练'
+                return (
+                  <Button key={key} variant="secondary" size="sm"
+                    onClick={() => onEvidence(mark.evidence_id)}>
+                    查看{name} {mark.item_id} · {mark.score}/{mark.maximum_score} 分
+                  </Button>
+                )
+              })}
+            </div>
+          )}
+          <p className="edu-small"><strong>下一步 </strong>{row.suggestion}</p>
+        </section>
+      ))}
+    </Panel>
+  )
+}
+
 function TeacherProgress({
   points,
   onEvidence,
@@ -3136,9 +3206,9 @@ function TeacherProgress({
 }) {
   return (
     <Panel padded>
-      <h2>最近两次作答</h2>
+      <h2>最近两次班级作业</h2>
       <p className="edu-small edu-muted mt-2">
-        按知识点比较相关题目，作业总分仅供参考。同一次作答只显示最新评分。
+        按知识点比较班级作业中的相关题目，只取每次作答的最新评分。个人补练单独分析。
       </p>
       {points.map((point) => (
         <section className="edu-stack border-b border-lh-border py-lh-stack last:border-0" key={point.knowledge_point_id}>
@@ -3190,7 +3260,7 @@ function BankGap({ gap, course, studentId, reload }: {
         { method: 'POST' }
       )
       if (result.updated) reload()
-      else setMessage('仍未找到更多符合要求的练习，原推荐保持不变。')
+      else setMessage('仍未找到新练习。请核对知识点、题型、难度和布置对象，已完成的相同题目不会再次推荐。')
     } catch (error) {
       setMessage((error as Error).message)
     } finally {
@@ -3199,10 +3269,11 @@ function BankGap({ gap, course, studentId, reload }: {
   }
   return (
     <div className="edu-stack">
-      <Notice>选题时没有匹配「{gap.concept_ids.map(label).join('、')}」的可用练习。请先检查审核状态、发布班级、作业时间和学生已做记录。</Notice>
+      <h3>需要补充的练习</h3>
+      <Notice>「{gap.concept_ids.map(label).join('、')}」暂无符合要求的可用练习。若已有合适题目，请先核对审核、发布班级与作业时间，再重新匹配。</Notice>
       {gap.details?.map((detail: D) => (
         <div key={detail.concept_id} className="edu-stack">
-          <strong>{[label(detail.concept_id), levelNames[detail.difficulty],
+          <strong>{[label(detail.concept_id), detail.strategy === 'extension' ? '跨知识点进阶' : levelNames[detail.difficulty],
             detail.question_types.map((kind: string) => typeNames[kind]).join('或')].filter(Boolean).join(' · ')}</strong>
           <p>{detail.requirement}</p>
           <div><Button onClick={() => setSelected(selected === detail ? null : detail)}>
@@ -3213,7 +3284,7 @@ function BankGap({ gap, course, studentId, reload }: {
       {selected && <Generator key={selected.concept_id} course={course} gap={selected} notify={setMessage} />}
       {gap.recommendation_id ? (
         <div className="edu-stack">
-          <p>审核通过、发布并布置给学生后，回到此处按原目标重新选题。此操作不会调用模型。</p>
+          <p>审核通过、发布并布置给学生后，回到这里重新匹配。只查找题库，不会再次调用模型。</p>
           <div><Button loading={busy} onClick={rematch}>重新匹配练习</Button></div>
         </div>
       ) : <Notice>历史推荐未保存练习需求，补题后需重新生成推荐。</Notice>}
@@ -3378,7 +3449,7 @@ function LearningState({
       })
       setSelfNote('')
       setSelfSaved(true)
-      state.reload()
+      refreshLearningData()
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -3404,6 +3475,14 @@ function LearningState({
                 : '这里汇总已生效的作业成绩。暂时无法判断的知识点，后续可通过练习继续观察。'}
           </Notice>
           {error && <Notice error>{error}</Notice>}
+          {teacher && d.student_id === studentId && d.course_id === course.course.id && (
+            <TeacherFocus state={d} issues={issues} progress={progress} allowed={allowed}
+              pointName={pointLabel} onEvidence={seeEvidence} />
+          )}
+          {!!d.practice_outcomes?.length && (
+            <PracticeOutcome outcomes={d.practice_outcomes} teacher={teacher}
+              pointLabel={pointLabel} onEvidence={seeEvidence} />
+          )}
           {role === 'student' && research.data?.state !== 'not_started' && (
             <AsyncContent state={research}>
               {(status) => <ResearchRunStatus status={status} busy={researchBusy}
@@ -3478,14 +3557,7 @@ function LearningState({
                   )}
                   {d.profile_dimensions.long_term_performance?.overall_trend && (
                     <StatusPill status="neutral">
-                      趋势：
-                      {d.profile_dimensions.long_term_performance.overall_trend === 'improving'
-                        ? '持续进步'
-                        : d.profile_dimensions.long_term_performance.overall_trend === 'declining'
-                          ? '近期回落'
-                          : d.profile_dimensions.long_term_performance.overall_trend === 'stable'
-                            ? '表现稳定'
-                            : '尚待多轮对比'}
+                      {trendLabel(d.profile_dimensions.long_term_performance.overall_trend)}
                     </StatusPill>
                   )}
                 </div>
@@ -3593,7 +3665,8 @@ function LearningState({
           )}
           {issues.length > 0 && (
             <Panel padded>
-              <h2 className="mb-4">需要关注的作答</h2>
+              <h2 className="mb-4">历次作答中发现的问题</h2>
+              <p className="edu-small edu-muted">这里保留以往的记录。请结合最近一次作答判断是否仍需补练。</p>
               {issues.map((iss: D, idx: number) => (
                 <div
                   className="edu-list-row"
@@ -3939,7 +4012,7 @@ function LearningState({
                     提交情绪与动机反馈
                   </Button>
                 </div>
-                {selfSaved && <Notice>已记录你的主动反馈，画像状态已同步更新。</Notice>}
+                {selfSaved && <Notice>已记录本次反馈。</Notice>}
               </form>
             </Panel>
           )}
@@ -3985,7 +4058,7 @@ function LearningState({
   )
 
 }
-function Learners({ course, role }: { course: D; role: string }) {
+function Learners({ course, role, learner }: { course: D; role: string; learner?: string }) {
   const members = Array.from(
       new Map<number, D>(
         (course.classes || []).flatMap((c: D) =>
@@ -3996,7 +4069,9 @@ function Learners({ course, role }: { course: D; role: string }) {
         )
       ).values()
     ),
-    [selected, setSelected] = useState(members[0]?.user_id || 0)
+    [selected, setSelected] = useState<number>(() => learner
+      ? members.find((m) => String(m.user_id) === learner)?.user_id || 0
+      : members[0]?.user_id || 0)
   return (
     <div className="edu-stack">
       <Panel padded>
@@ -4006,6 +4081,7 @@ function Learners({ course, role }: { course: D; role: string }) {
             value={selected}
             onChange={(e) => setSelected(Number(e.target.value))}
           >
+            {!selected && <option value={0} disabled>请选择有权查看的学生</option>}
             {members.map((s) => (
               <option key={s.user_id} value={s.user_id}>
                 {s.display_name} · {s.class_name}
@@ -4022,7 +4098,7 @@ function Learners({ course, role }: { course: D; role: string }) {
           role={role}
         />
       ) : (
-        <Blank title="当前课程没有可查看的学生" />
+        <Blank title={members.length ? "该学生已不在可查看的班级内" : "当前课程没有可查看的学生"} />
       )}
     </div>
   )
